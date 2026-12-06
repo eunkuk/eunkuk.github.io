@@ -54,7 +54,7 @@ src/
 └── templates/     # 메일 보일러플레이트 (.hbs)
 ```
 
-`AppModule`의 imports에 12개 모듈이 나열되어 있다. 핵심은 **빼기 쉬운가**였다.
+`AppModule`의 imports에 14개 항목(ConfigModule·TypeORM 설정과 모듈 12개)이 나열되어 있다. 핵심은 **빼기 쉬운가**였다.
 
 메일 기능이 필요 없으면 `MailerModule` import를 지운다. S3 대신 로컬만 쓸 거면 `S3Module`을 뺀다. Parser를 별도 서비스로 분리하고 싶으면 폴더째 옮기면 된다. 보일러플레이트에서 중요한 건 기능이 많은 게 아니라 **불필요한 걸 뺄 때 다른 데가 안 깨지는 것**이다.
 
@@ -68,14 +68,14 @@ src/
 
 ```typescript
 export const CODE = {
-  OK:                  { status: HttpStatus.OK, code: 'G001', msg: '성공' },
-  CREATED:             { status: HttpStatus.CREATED, code: 'G002', msg: '생성 성공' },
-  BAD_REQUEST:         { status: HttpStatus.BAD_REQUEST, code: 'C001', msg: '잘못된 요청입니다' },
-  UNAUTHORIZED:        { status: HttpStatus.UNAUTHORIZED, code: 'C002', msg: '인증이 필요합니다' },
-  TOKEN_EXPIRED:       { status: HttpStatus.UNAUTHORIZED, code: 'C003', msg: '토큰이 만료되었습니다' },
-  INVALID_TOKEN:       { status: HttpStatus.UNAUTHORIZED, code: 'C004', msg: '유효하지 않은 토큰입니다' },
-  INTERNAL_SERVER_ERROR: { status: HttpStatus.INTERNAL_SERVER_ERROR, code: 'S001', msg: '서버 오류' },
-  // ...25개
+  OK:                  { status: HttpStatus.OK, code: 'G0000', msg: '요청이 성공적으로 처리되었습니다.' },
+  CREATED:             { status: HttpStatus.CREATED, code: 'G0001', msg: '새로운 리소스가 성공적으로 생성되었습니다.' },
+  BAD_REQUEST:         { status: HttpStatus.BAD_REQUEST, code: 'C4000', msg: '요청을 처리할 수 없습니다. 입력 내용을 확인해 주세요.' },
+  UNAUTHORIZED:        { status: HttpStatus.UNAUTHORIZED, code: 'C4010', msg: '인증이 필요합니다. 로그인 후 다시 시도해 주세요.' },
+  TOKEN_EXPIRED:       { status: HttpStatus.UNAUTHORIZED, code: 'C4011', msg: '토큰이 만료되었습니다.' },
+  INVALID_TOKEN:       { status: HttpStatus.UNAUTHORIZED, code: 'C4012', msg: '유효하지 않은 토큰입니다.' },
+  INTERNAL_SERVER_ERROR: { status: HttpStatus.INTERNAL_SERVER_ERROR, code: 'S5000', msg: '서버 내부 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' },
+  // ...총 21개
 };
 ```
 
@@ -85,14 +85,20 @@ export const CODE = {
 
 ```typescript
 class ResponseEntity<T> {
-  private constructor(
-    private code: string,
-    private message: string,
-    private data: T,
-  ) {}
+  private readonly code: string;
+  private readonly message: string;
+  private readonly data: T;
 
-  static OK<T>(data?: T, message = 'OK') {
-    return new ResponseEntity(CODE.OK, message, data);
+  private constructor(status: IStatus, message: string, data: T) {
+    this.code = status.code;
+    this.message = message;
+    this.data = data;
+  }
+
+  static OK<T>(data?: T, message?: string): ResponseEntity<T> {
+    data = data || null;
+    message = message || 'OK';
+    return new ResponseEntity<T>(CODE.OK, message, data);
   }
 
   static ERROR(status: IStatus, message?: string) {
@@ -101,7 +107,7 @@ class ResponseEntity<T> {
 }
 ```
 
-성공이면 `ResponseEntity.OK(data)`, 실패면 `throw new ApiException(CODE.XXX)`. 컨트롤러에서 이 규칙만 따르면 전역 필터가 응답을 `{ code, message, data }` 형태로 통일한다.
+성공이면 `ResponseEntity.OK(data)`, 실패면 `throw new ApiException(CODE.XXX)`. 컨트롤러에서 이 규칙만 따르면 응답이 `{ code, message, data }` 형태로 통일된다. 성공 응답은 컨트롤러가 반환한 `ResponseEntity` 객체가 그대로 JSON으로 직렬화되면서 이 형태가 되고, 실패 응답은 아래 전역 예외 필터가 같은 형태로 만들어 준다. 예외 필터는 이름 그대로 예외만 처리한다.
 
 ### 전역 예외 필터
 
@@ -111,7 +117,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     // ApiException → 에러 코드 그대로
     // HttpException → status 코드로 CODE 매핑
-    // 그 외 → INTERNAL_SERVER_ERROR
+    // 그 외 → UNKNOWN_ERROR
     response.status(status).json({ code, message, data: null });
   }
 }
@@ -129,10 +135,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
 register → bcrypt 해싱 → User 저장
 login    → 비밀번호 비교 → access/refresh 발급 → refresh를 Redis에 저장
 refresh  → Redis의 refresh와 비교 → 새 토큰 쌍 발급
-logout   → Redis에서 refresh 삭제 + access를 블랙리스트에 등록
+logout   → Redis에서 refresh 삭제 + 사용자 이메일을 블랙리스트에 등록
 ```
 
-refresh token은 Redis에 TTL과 함께 저장한다. 로그아웃하면 refresh를 삭제하고, access token은 `blacklist:{email}` 키로 Redis에 넣어 남은 유효시간 동안 차단한다.
+refresh token은 Redis에 TTL과 함께 저장한다. 로그아웃하면 refresh를 삭제하고, access token 자체가 아니라 사용자 이메일을 `blacklist:{email}` 키로 Redis에 등록해 1시간 고정 TTL 동안 차단한다(토큰의 남은 유효시간이 아니라 고정값이다. 8장에서 다시 다룬다).
 
 ### AuthGuard
 
@@ -150,7 +156,8 @@ export class AuthGuard implements CanActivate {
     if (isBlacklisted) throw new ApiException(CODE.UNAUTHORIZED);
 
     // 3) request에 payload 주입
-    request['user'] = payload;
+    // (아래 8장에서 다루는 문제가 있는 원본 코드)
+    request['user'] = payload.user;
     return true;
   }
 }
@@ -235,16 +242,17 @@ validate(files: Express.Multer.File[]) {
 ### 잘한 것
 
 1. **모듈 경계가 명확하다.** 기능을 빼고 끼우기 쉽다. 새 프로젝트에서 필요 없는 모듈을 import에서 지우면 끝이다.
-2. **예외/응답/로깅을 전역 레벨에서 통일했다.** 이후 기능이 추가돼도 규칙이 흔들리지 않는다.
+2. **예외/로깅은 전역 레벨에서, 응답은 `ResponseEntity` 규칙으로 통일했다.** 이후 기능이 추가돼도 규칙이 흔들리지 않는다.
 3. **Swagger 데코레이터 캡슐화.** 문서화가 귀찮지 않으니까 유지된다.
 
 ### 아쉬운 것
 
 1. **AuthGuard의 payload 주입이 어긋난다.** `request['user'] = payload.user`로 주입하는데, 실제 payload에는 `{ email, role }` 형태라 `payload.user`는 `undefined`다. 그냥 `payload`를 넣어야 한다.
 2. **로그아웃 시 블랙리스트 TTL이 하드코딩이다.** `const accessTokenExp = 3600`으로 1시간 고정인데, 실제 access token 만료 시간에서 계산해야 맞다.
-3. **env 검증이 없다.** 필수 환경변수가 누락돼도 앱이 그냥 뜬다. zod나 joi로 "필수값 없으면 즉시 실패"를 시키는 게 훨씬 안전하다.
-4. **e2e 테스트가 없다.** `package.json`에 스크립트는 있는데 실제 테스트 파일이 없다. 보일러플레이트라면 최소 인증 흐름 e2e 1개는 포함시켜야 한다.
-5. **`setGlobalPrefix()`를 안 쓴다.** env에 `API_PREFIX`가 있는데 `main.ts`에서 적용하지 않았다.
+3. **블랙리스트가 토큰 단위가 아니라 사용자 단위다.** 키가 `blacklist:{email}`이라서, 로그아웃 후 다시 로그인해 새로 받은 토큰도 TTL이 끝날 때까지 같이 거부된다. 토큰의 `jti`나 토큰 해시를 키로 써서 로그아웃한 토큰만 막아야 맞다.
+4. **env 검증이 없다.** 필수 환경변수가 누락돼도 앱이 그냥 뜬다. zod나 joi로 "필수값 없으면 즉시 실패"를 시키는 게 훨씬 안전하다.
+5. **e2e 테스트가 없다.** `package.json`에 스크립트는 있는데 실제 테스트 파일이 없다. 보일러플레이트라면 최소 인증 흐름 e2e 1개는 포함시켜야 한다.
+6. **`setGlobalPrefix()`를 안 쓴다.** env에 `API_PREFIX`가 있는데 `main.ts`에서 적용하지 않았다.
 
 ---
 
@@ -295,4 +303,4 @@ NestJS는 Spring Boot 개발자가 Node.js를 써야 할 때 가장 자연스러
 
 ## 10. 보일러플레이트의 핵심
 
-기능이 많은 게 아니라 **뺄 때 쉽게 빠지는 것**이 핵심이다. 모듈 하나 지웠을 때 다른 데서 에러가 나면 보일러플레이트로 실패한 거다. 이 프로젝트에서 그 기준은 어느 정도 지켰다고 본다. 다음에 손볼 일이 있다면 env 검증과 e2e 샘플을 먼저 추가할 것이다.
+기능이 많은 게 아니라 **뺄 때 쉽게 빠지는 것**이 핵심이다. 모듈 하나 지웠을 때 다른 데서 에러가 나면 보일러플레이트로 실패한 거다. 이 프로젝트에서 그 기준은 어느 정도 지켰다고 본다. 다음에 손볼 일이 있다면 AuthGuard·블랙리스트 수정과 env 검증을 먼저 할 것이다.

@@ -1,4 +1,14 @@
-# 같은 도메인, 다른 결과지 — Transfer Layer로 표현 계층 분리하기
+---
+title: "같은 도메인, 다른 결과지 — Transfer Layer로 표현 계층 분리하기"
+date: 2026-03-10 22:00:00 +0900
+categories: [Architecture]
+tags: [pdf, report, transfer-layer, dto, metadata, spring-boot, software-design]
+description: "같은 유전자 검사 도메인 데이터로 구조가 다른 PDF 결과지를 여러 개 만들면서, Entity와 표현 계층 사이에 Transfer Layer를 두어 분리했다. 결과지 메타데이터는 변경 빈도에 따라 하드코딩, 외부 JSON, DB로 나눠 관리한 과정을 정리한다."
+---
+
+> 같은 유전자 검사 도메인 데이터로 구조가 다른 PDF 결과지를 여러 개 만들면서, Entity와 표현 계층 사이에 Transfer Layer를 두어 분리했다. 결과지 메타데이터는 변경 빈도에 따라 하드코딩, 외부 JSON, DB로 나눠 관리한 과정을 정리한다.
+
+---
 
 첫 번째 PDF 결과지를 만들 때는 보통 도메인 데이터만 잘 꺼내오면 끝난다.  
 문제는 두 번째 결과지가 붙는 순간 시작된다.
@@ -96,7 +106,7 @@ public record CommonReportSource(
 
 ```java
 public interface VendorReportAssembler<T extends VendorReportData> {
-    boolean supports(String vendorCode);
+    boolean supports(String reportTemplateCode); // (타입 이름은 Vendor로 시작하지만) 벤더 코드가 아니라 결과지 템플릿 코드로 고른다
     T assemble(CommonReportSource source);
 }
 ```
@@ -138,8 +148,10 @@ Transfer Layer를 뒀다고 해서 모든 걸 동적으로 만든 건 아니다.
 ```
 변경 빈도 낮음 → 하드코딩   (아이콘, 색상, 페이지 구조)
 변경 빈도 중간 → 외부 JSON  (설명문, 가이드, 참고문헌)
-변경 빈도 높음 → DB         (사용자별 score, 등급)
+변경 빈도 높음 → DB         (자주 바뀌는 문구)
 ```
+
+사용자별 score나 등급은 여기에 들어가지 않는다. 그건 원래 DB에 있는 도메인 원천 데이터(`CommonReportSource` 쪽)이고, 이 분류는 결과지별 표현 메타데이터에 대한 것이다.
 
 이 판단이 사실 Transfer Layer 설계만큼 중요한 의사결정이었다.
 
@@ -153,7 +165,7 @@ Transfer Layer를 뒀다고 해서 모든 걸 동적으로 만든 건 아니다.
 나쁜 방식은 이렇다.
 
 ```java
-if (vendorCode.equals("TYPE_B")) {
+if (reportTemplateCode.equals("TYPE_B")) {
         // 설명문, 색상, 아이콘, 카테고리, 페이지 순서 전부 여기에
         }
 ```
@@ -161,7 +173,7 @@ if (vendorCode.equals("TYPE_B")) {
 이렇게 되면 Builder가 도메인도 알고 메타데이터도 알고 렌더링도 한다.  
 책임이 한 곳에 몰린다.
 
-좋은 방식은 상수를 vendor별 메타데이터로 모아두는 것이다.
+좋은 방식은 상수를 결과지별 메타데이터로 모아두는 것이다.
 
 ```
 TypeBMetadataRegistry    ← 상수 모음
@@ -198,13 +210,13 @@ Transfer Layer 중심으로 끊어두니 수정 포인트가 제한됐다.
 
 ---
 
-## 7. 실제로 결과지가 하나 더 붙었을 때
+## 7. 결과지가 하나 더 붙는다면
 
-구조가 잘 잡혀있는지 확인하는 가장 좋은 방법은 실제로 결과지가 추가됐을 때 무슨 일이 일어나는지 보는 것이다.
+구조가 잘 잡혀있는지 확인하는 가장 좋은 방법은 결과지가 하나 더 추가된다면 무슨 일이 일어날지 따져보는 것이다.
 
 C 타입 결과지가 새로 붙었다고 가정하자.
 
-**새로 만든 것**
+**새로 만들 것**
 ```
 TypeCMetadataRegistry    ← 새 파일
 TypeCReportAssembler     ← 새 파일
@@ -212,7 +224,7 @@ TypeCReportHtmlBuilder   ← 새 파일
 typec.json               ← 새 파일 (메타데이터가 외부 파일인 경우)
 ```
 
-**건드리지 않은 것**
+**건드리지 않아도 되는 것**
 ```
 Entity                   ← 그대로
 CommonReportSource       ← 그대로
@@ -221,8 +233,24 @@ TypeAReportAssembler     ← 그대로
 TypeBReportAssembler     ← 그대로
 ```
 
-새 결과지를 추가했는데 기존 코드를 한 줄도 수정하지 않았다.  
-이게 이 구조가 제대로 잡혔다는 신호였다.
+C 타입이 붙는다면 기존 코드는 수정하지 않아도 된다. 단, 조건이 두 개 있다.
+
+첫째, 구현체를 자동으로 고르는 디스패치가 있어야 한다. 예를 들어 Spring이 `List<VendorReportAssembler<?>>`로 구현체를 전부 주입하고 `supports()`로 맞는 것을 고르면, 새 Assembler는 빈으로 등록하는 것만으로 붙는다. HtmlBuilder도 같은 방식으로 고른다는 전제다.
+
+```java
+private final List<VendorReportAssembler<?>> assemblers;
+
+VendorReportAssembler<?> resolve(String reportTemplateCode) {
+    return assemblers.stream()
+        .filter(a -> a.supports(reportTemplateCode))
+        .findFirst()
+        .orElseThrow(() -> new IllegalArgumentException("지원하지 않는 결과지: " + reportTemplateCode));
+}
+```
+
+둘째, C 타입이 공통 원천 데이터로 충분해야 한다. C가 `CommonReportSource`에 없는 데이터를 요구하면, 그 레코드와 그걸 채우는 쪽은 수정해야 한다.
+
+이 조건 안에서 기존 코드를 건드리지 않고 결과지가 붙는다면, 그게 이 구조가 제대로 잡혔다는 신호다.
 
 반대로 구조가 잘못 잡혔을 때는 이런 일이 생긴다.
 
@@ -237,8 +265,8 @@ TypeBReportAssembler     ← 그대로
 추가인데 수정이 따라온다.  
 그리고 기존 결과지가 영향을 받았는지 확인해야 하는 순간, 테스트 범위가 갑자기 넓어진다.
 
-Transfer Layer를 제대로 끊어두면 **결과지 추가는 파일 추가**로 끝난다.  
-이게 이 구조에서 실질적으로 가장 큰 이점이었다.
+Transfer Layer를 제대로 끊어두면, 공통 원천 데이터로 충분한 결과지는 **파일 추가**로 끝난다.  
+이게 이 구조에서 실질적으로 가장 큰 이점이다.
 
 ---
 

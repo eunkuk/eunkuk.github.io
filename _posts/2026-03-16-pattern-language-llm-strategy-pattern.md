@@ -33,11 +33,11 @@ description: "면접에서 Strategy Pattern을 바로 설명하지 못했던 경
 그때 떠올랐던 건 교과서 예제가 아니었다.
 서비스 코드에서 분기문이 길어질 때 인터페이스를 만들고 구현체를 나누던 순간들이었다.
 
-- 벤더별 결과지 조립 방식 분리
+- 결과지(템플릿)별 조립 방식 분리
 - 템플릿별 렌더링 정책 분리
 - 조건별 처리 로직을 구현체로 나눠 꽂는 구조
 
-예를 들어 [같은 도메인, 다른 결과지 — Transfer Layer로 표현 계층 분리하기](/posts/pdf-transfer-layer-commonization/)에서 정리했던 결과지 조립 구조나, [유전자검사 서비스에 벤더사가 붙기 시작했다 — 멀티테넌시를 고민할 시점](/posts/gene-test-vendor-multi-tenancy-architecture/)에서 적은 벤더별 리포트 정책 분리는 결국 "공통 인터페이스 + 구현체 선택" 구조였다.
+예를 들어 [같은 도메인, 다른 결과지 — Transfer Layer로 표현 계층 분리하기](/posts/pdf-transfer-layer-commonization/)에서 정리했던 결과지 조립 구조(`supports()`를 가진 Assembler 구현체를 결과지별로 나누는 방식)가 결국 "공통 인터페이스 + 구현체 선택" 구조였다. [유전자검사 서비스에 벤더사가 붙기 시작했다 — 멀티테넌시를 고민할 시점](/posts/gene-test-vendor-multi-tenancy-architecture/)에서 적은 벤더별 리포트 정책(`B2bReportPolicy`)도 같은 모양이지만, 그쪽은 지금은 템플릿 코드로만 분기하고 필요하면 전략 인터페이스로 넓히도록 확장 지점으로 열어둔 단계다.
 
 문제는 그걸 **"이건 Strategy Pattern이다"라고 말하는 언어가 내 머릿속에 바로 안 붙어 있었다**는 점이다.
 

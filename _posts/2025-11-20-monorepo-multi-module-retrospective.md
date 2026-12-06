@@ -3,7 +3,7 @@ title: "1인 개발자가 모노레포 + 6모듈 구조를 선택하기까지 �
 date: 2025-11-20 22:00:00 +0900
 categories: [Architecture]
 tags: [monorepo, multi-module, gradle, spring-boot, hexagonal-architecture, retrospective]
-description: "두 개의 프로젝트를 따로 운영하다가 모노레포 + 멀티모듈로 전환한 1인 개발자의 기록. 왜 합쳤고, 헥사고날 아키텍처를 어떻게 모듈 구조에 녹였는지."
+description: "두 개의 프로젝트를 따로 운영하다가 모노레포 + 멀티모듈로 전환한 1인 개발자의 기록. 왜 합쳤고, 헥사고날 아키텍처의 의존 방향을 어떻게 모듈 구조에 차용했는지."
 ---
 
 ## 상황
@@ -94,11 +94,11 @@ public class Gene {
 
 하나의 Git 레포지토리 안에서 코드를 공유하되, Admin과 Service의 경계는 유지할 수 있는 구조. **모노레포 + Gradle 멀티모듈**이 그 답이었다.
 
-## 헥사고날 아키텍처를 모듈에 녹이다
+## 헥사고날 아키텍처를 차용해 모듈에 녹이다
 
 모노레포로 합치기로 했으면 모듈 구조를 어떻게 나눌 것인지가 다음 문제다. 아무렇게나 나누면 나중에 또 뒤섞인다.
 
-헥사고날 아키텍처(포트 앤 어댑터)의 핵심 원칙을 차용했다. **도메인이 중심에 있고, 인프라와 애플리케이션은 도메인에 의존하되 도메인은 바깥을 모른다.** 이 방향성을 Gradle 모듈로 물리적으로 강제한 것이다.
+헥사고날 아키텍처(포트 앤 어댑터)의 핵심 원칙을 차용했다. **도메인이 중심에 있고, 인프라와 애플리케이션은 도메인에 의존하되 도메인은 바깥 모듈을 모른다.** 이 방향성을 Gradle 모듈로 물리적으로 강제한 것이다. 다만 정통 헥사고날을 그대로 구현한 건 아니다(차이는 아래에서 다룬다).
 
 ```groovy
 rootProject.name = 'project-api'
@@ -126,18 +126,20 @@ project-admin-be        ← 관리자 API (인바운드 어댑터: Thymeleaf, PO
 project-service-be      ← 사용자 API (인바운드 어댑터: 순수 REST)
 ```
 
-헥사고날의 용어로 대응시키면 이렇다.
+헥사고날의 용어에 느슨하게 대응시키면 이렇다.
 
 | 헥사고날 계층 | 모듈 | 역할 |
 |------------|------|------|
 | 도메인 코어 | `common` + `domain` | 엔티티, 비즈니스 규칙, DomainService |
-| 포트 (유스케이스) | `app-common` | Facade가 유스케이스를 정의, Admin·Service 공유 |
+| 애플리케이션 서비스 (유스케이스 조율) | `app-common` | Facade가 유스케이스를 조율, Admin·Service 공유 |
 | 인프라 어댑터 | `infra` | JWT, 캐시, 메일, PDF, FCM 등 외부 연동 |
 | 인바운드 어댑터 | `admin-be`, `service-be` | HTTP 컨트롤러, 뷰 렌더링 |
 
+정통 헥사고날과 다른 점도 분명하다. 정통 구조라면 도메인·애플리케이션이 포트(인터페이스)를 정의하고 인프라 어댑터가 그걸 구현하므로 `infra`가 애플리케이션 쪽에 의존해야 하는데, 여기서는 반대로 `app-common`이 `infra`에 의존한다. `domain`에는 JPA 엔티티와 Spring Data Repository가 그대로 있어 도메인이 영속성 기술을 알고 있고, Facade도 포트가 아니라 애플리케이션 서비스다. 그래서 "헥사고날"보다는 "헥사고날의 의존 방향을 차용한 계층형 구조"라고 부르는 게 정확하다.
+
 핵심은 `project-domain`이 `project-infra`나 `project-admin-be`를 모른다는 점이다. 도메인 로직에 인프라 코드가 스며드는 걸 Gradle 의존성이 컴파일 타임에 막아준다. 패키지 컨벤션이 아니라 빌드 시스템이 아키텍처를 강제한다.
 
-> Gradle 모듈 분리는 헥사고날 아키텍처의 의존성 방향을 "규칙"이 아닌 "강제"로 만드는 장치다. 도메인 모듈에서 인프라를 import하면 컴파일 에러가 난다. 의지가 아니라 빌드가 지켜준다.
+> Gradle 모듈 분리는 의존성 방향을 "규칙"이 아닌 "강제"로 만드는 장치다. 도메인 모듈에서 인프라를 import하면 컴파일 에러가 난다. 의지가 아니라 빌드가 지켜준다.
 
 ## 전환 후 뭐가 달라졌나
 
@@ -188,7 +190,7 @@ public class GenePlanFacade {
         // Voucher → VoucherKit(barcode) → Gene → GeneResult(W-GRS 점수)
         VoucherKit kit = voucherKitDomainService.getLatestKit(voucherId);
         Gene gene = geneDomainService.getByBarcode(kit.getBarcode());
-        Map<String, String> wgrsScores = geneResultDomainService.getResultMap(gene.getId());
+        Map<String, String> wgrsScores = geneResultDomainService.getResultsAsMap(gene.getId());
         // ... 공통 결과 조회 로직
     }
 }
@@ -220,7 +222,7 @@ git add project-service-be/src/.../GeneResultController.java
 git commit -m "feat(gene): 재검사 상태 필드 추가 및 API 반영"
 ```
 
-두 프로젝트를 동시에 수정하고 배포 순서를 맞추던 시절과 비교하면, 이게 가장 체감이 크다.
+두 프로젝트를 동시에 수정하던 시절과 비교하면, 코드 동기화 문제가 사라진 게 가장 체감이 크다. 다만 커밋이 하나가 됐을 뿐 Admin과 Service는 여전히 따로 배포되고 같은 DB를 공유한다. 배포 순서와 하위 호환성은 지금도 고려해야 한다.
 
 ### Infra: 보안 설정의 일관성
 
@@ -278,7 +280,7 @@ Facade를 `app-common`에 둔 이유, 트랜잭션 경계를 어디서 긋는지
 
 ### 빌드 시간
 
-`project-domain`을 수정하면 이에 의존하는 `project-infra`, `project-app-common`, `project-admin-be`, `project-service-be`가 전부 다시 빌드된다. Gradle의 증분 빌드가 어느 정도 완화해주지만, 엔티티를 수정하면 사실상 전체 리빌드에 가깝다.
+`project-domain`을 수정하면 이에 의존하는 `project-infra`, `project-app-common`, `project-admin-be`, `project-service-be`가 전부 다시 컴파일된다. Gradle의 증분 빌드가 어느 정도 완화해주지만, 엔티티를 수정하면 사실상 전체 리빌드에 가깝다.
 
 ```bash
 # 엔티티 하나 수정 후 빌드
@@ -293,7 +295,9 @@ Facade를 `app-common`에 둔 이유, 트랜잭션 경계를 어디서 긋는지
 > Task :project-service-be:compileJava
 ```
 
-두 프로젝트로 분리되어 있을 때는 필요한 프로젝트만 빌드하면 됐다. 모노레포에서는 변경이 전파되는 구조이기 때문에 하위 모듈 전체에 영향을 준다.
+다만 `clean`을 붙이면 변경과 무관하게 전체가 다시 빌드된다. `clean` 없이 증분 빌드를 하면 `project-domain`과 그에 의존하는 모듈만 다시 컴파일된다.
+
+두 프로젝트로 분리되어 있을 때는 필요한 프로젝트만 빌드하면 됐다. 모노레포에서는 변경이 전파되는 구조이기 때문에 domain처럼 안쪽 모듈을 고치면 그에 의존하는 모듈 전체에 영향을 준다.
 
 ### 초기 설계 비용
 
@@ -309,7 +313,7 @@ Facade를 `app-common`에 둔 이유, 트랜잭션 경계를 어디서 긋는지
 
 ## 현재 규모
 
-구조가 실제로 어떤 규모인지 감을 잡기 위해 수치를 정리했다.
+구조가 실제로 어떤 규모인지 감을 잡기 위해 수치를 정리했다. 이 글을 쓴 2025년 11월 기준이며, 이후 마이그레이션을 마무리하면서 Facade와 Admin 컨트롤러 수는 조금 달라졌다([마이그레이션 회고 Part 2](/posts/php-to-spring-boot-domain-redesign/), [Part 3](/posts/admin-controller-migration-legacy-compatibility/) 참고).
 
 | 모듈 | 타입 | 주요 구성 |
 |------|------|----------|
@@ -326,13 +330,13 @@ Facade를 `app-common`에 둔 이유, 트랜잭션 경계를 어디서 긋는지
 
 1인 개발자에게 모노레포 + 멀티모듈 구조는 **"혼자서도 두 서비스를 안전하게 운영하기 위한 최소한의 장치"**였다.
 
-두 프로젝트를 따로 운영해본 경험이 있었기 때문에, 모노레포로 전환했을 때 뭐가 좋아졌는지를 구체적으로 체감할 수 있었다. 수정사항이 나올 때마다 두 프로젝트를 동시에 열고, 같은 수정을 두 번 하고, 배포 순서를 맞추던 그 오버헤드가 사라진 것. 그리고 헥사고날 아키텍처의 의존성 방향을 Gradle 모듈이 컴파일 타임에 강제해주는 것.
+두 프로젝트를 따로 운영해본 경험이 있었기 때문에, 모노레포로 전환했을 때 뭐가 좋아졌는지를 구체적으로 체감할 수 있었다. 수정사항이 나올 때마다 두 프로젝트를 동시에 열고, 같은 수정을 두 번 하던 그 오버헤드가 사라진 것(배포 순서는 여전히 신경 써야 하지만). 그리고 헥사고날에서 차용한 의존성 방향을 Gradle 모듈이 컴파일 타임에 강제해주는 것.
 
 정리하면 세 가지였다.
 
 > 1. **코드 중복 제거** — 엔티티, Repository, 공통 로직을 한 곳에서 관리
-> 2. **컴파일 타임 경계 강제** — 헥사고날 아키텍처의 의존성 방향을 빌드가 강제
-> 3. **Atomic Change** — 하나의 커밋으로 전체 모듈에 변경을 반영
+> 2. **컴파일 타임 경계 강제** — 도메인 중심의 의존성 방향을 빌드가 강제
+> 3. **Atomic Change** — 하나의 커밋으로 전체 모듈에 변경을 반영 (배포는 여전히 애플리케이션별)
 
 팀이 있었다면 멀티레포도 괜찮았을 것이다. 각 레포를 담당하는 사람이 있고, 코드 리뷰로 경계 위반을 잡아줄 사람이 있었다면. 하지만 혼자서는 그 모든 역할을 동시에 할 수 없었고, 구조가 대신 해줘야 했다.
 

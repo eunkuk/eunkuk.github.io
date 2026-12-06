@@ -20,11 +20,18 @@ description: "PHP CodeIgniter에서 Spring Boot로의 마이그레이션을 마�
 
 ## 1. 진짜 변화는 0에서 생긴 것들
 
-마이그레이션 전후를 수치로 보면 줄어든 것이 눈에 띈다 — 컨트롤러, 모델 모두 절반 이하로 줄었다. 하지만 진짜 변화는 숫자가 줄어든 것이 아니라, **0에서 생긴 것들**이다.
+마이그레이션 전후를 수치로 보면 줄어든 것이 눈에 띈다 — Admin 컨트롤러와 모델 모두 절반 이하로 줄었다.
+
+| 항목 | PHP | Spring Boot |
+|------|-----|-------------|
+| 모델 / 엔티티 | 모델 115개 | 엔티티 44개 |
+| Admin 컨트롤러 | 96개 | 42개 (전환 28 + 신규 14) |
+
+하지만 진짜 변화는 숫자가 줄어든 것이 아니라, **0에서 생긴 것들**이다.
 
 | 항목 | Before (PHP) | After (Spring Boot) |
 |------|-------------|-------------------|
-| 서비스 계층 | 없음 | DomainService + Facade |
+| 서비스 계층 | 없음 | DomainService 40개 + Facade 14개 |
 | 모듈 구조 | 단일 프로젝트 | 6모듈 멀티모듈 |
 | API 문서 | 없음 | Swagger 자동 생성 |
 | 캐시 | 없음 | Caffeine |
@@ -92,7 +99,7 @@ description: "PHP CodeIgniter에서 Spring Boot로의 마이그레이션을 마�
 >
 > 2. **마이그레이션 인력 ≠ 마이그레이션만 하는 인력이다.** 관리자 웹을 Thymeleaf로 직접 만들고, 누락된 기획을 보완하고, FE와 API 스펙을 합의하는 것까지 전부 한 사람의 일이었다. 마이그레이션을 하러 온 사람이 서비스 전체를 다시 세우는 현실을 각오해야 한다.
 >
-> 3. **인프라 전환이 마이그레이션의 절반이다.** 도메인 로직 전환만 생각하면 일정의 절반을 놓친다. 인증(JWT), 보안(메뉴 기반 인가), 캐시(Caffeine), 감사(Envers), 문서(Swagger) — 이 "보이지 않는" 인프라가 전체 품질을 결정한다.
+> 3. **인프라 전환은 부수 작업이 아니다.** 도메인 로직 전환만 생각하면 일정을 크게 놓친다. 인증(JWT), 보안(메뉴 기반 인가), 캐시(Caffeine), 감사(Envers), 문서(Swagger) — 이 "보이지 않는" 인프라가 전체 품질을 결정한다.
 
 이전에 쓴 글들이 이 마이그레이션의 각 결정을 더 깊이 다루고 있다.
 
@@ -111,6 +118,6 @@ description: "PHP CodeIgniter에서 Spring Boot로의 마이그레이션을 마�
 **시리즈:**
 - [Part 1](/posts/php-codeigniter-spring-boot-migration-why/) — 왜 다시 만들었나
 - [Part 2](/posts/php-to-spring-boot-domain-redesign/) — 도메인 재설계
-- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 레거시 호환과 신규 API
+- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 컨트롤러 전환과 신규 API
 - [Part 4](/posts/spring-boot-infrastructure-auth-security/) — 인증, 보안, 인프라
 - **Part 5 (이 글)** — 교훈과 수치

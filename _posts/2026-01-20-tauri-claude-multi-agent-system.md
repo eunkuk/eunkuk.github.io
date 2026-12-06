@@ -14,7 +14,7 @@ description: "9개 전문 AI 에이전트를 오케스트레이션하는 데스�
 
 - 문제: Claude CLI를 요구사항, 설계, 구현, 리뷰마다 따로 돌리면서 컨텍스트 단절과 세션 관리 문제가 생겼다.
 - 맡은 범위: 9개 에이전트 역할 정의, Tauri + Rust + React 데스크톱 구조 설계, CLI 스트리밍과 세션 관리 구현.
-- 결과: 역할 분리, stdout 스트리밍, 로컬 세션 추적이 되는 오케스트레이션 도구를 만들었다.
+- 결과: 역할 분리, stdout 스트리밍, 로컬 세션 추적이 되는 오케스트레이션 도구를 만들었다. 다만 에이전트 간 결과 전달은 수동으로 남아 컨텍스트 단절은 다 풀지 못했고, 자동 파이프라이닝을 구현하기 전에 개발을 멈췄다.
 
 ---
 
@@ -183,11 +183,16 @@ impl AgentManager {
 CLI 도구를 추상화하는 트레이트를 만들기로 했다.
 
 ```rust
+use async_trait::async_trait;
+
+// &dyn CliProvider로 쓰기 위해 async_trait 사용 (네이티브 async fn은 dyn-compatible하지 않다)
+#[async_trait]
 pub trait CliProvider: Send + Sync {
     fn cli_name(&self) -> &str;              // "claude" or "gemini"
     fn skip_permission_flag(&self) -> &str;  // "--dangerously-skip-permissions" or "--yolo"
     fn display_name(&self) -> &str;
     fn working_dir(&self) -> Option<&str>;
+    fn build_args(&self, prompt: &str) -> Vec<String>;  // CLI별 플래그 구성은 구현체가 책임진다
 
     async fn run_streaming(
         &self,
@@ -207,11 +212,23 @@ pub struct ClaudeCli {
     working_dir: Option<String>,
 }
 
+#[async_trait]
 impl CliProvider for ClaudeCli {
     fn cli_name(&self) -> &str { "claude" }
     fn skip_permission_flag(&self) -> &str { "--dangerously-skip-permissions" }
     fn display_name(&self) -> &str { "Claude CLI" }
     fn working_dir(&self) -> Option<&str> { self.working_dir.as_deref() }
+
+    fn build_args(&self, prompt: &str) -> Vec<String> {
+        // Claude 전용 플래그. 프롬프트는 --print 모드의 위치 인자로 넘긴다
+        vec![
+            "--print".into(),
+            self.skip_permission_flag().into(),
+            "--output-format".into(), "text".into(),
+            "--verbose".into(),
+            prompt.into(),
+        ]
+    }
 
     async fn run_streaming(
         &self,
@@ -234,11 +251,19 @@ pub struct GeminiCli {
     working_dir: Option<String>,
 }
 
+#[async_trait]
 impl CliProvider for GeminiCli {
     fn cli_name(&self) -> &str { "gemini" }
     fn skip_permission_flag(&self) -> &str { "--yolo" }
     fn display_name(&self) -> &str { "Gemini CLI" }
     fn working_dir(&self) -> Option<&str> { self.working_dir.as_deref() }
+
+    fn build_args(&self, prompt: &str) -> Vec<String> {
+        vec![
+            self.skip_permission_flag().into(),
+            "--prompt".into(), prompt.into(),
+        ]
+    }
 
     async fn run_streaming(
         &self,
@@ -270,11 +295,8 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 fn build_command(provider: &dyn CliProvider, prompt: &str) -> Command {
     let mut cmd = Command::new(provider.cli_name());
 
-    cmd.arg("--print")
-       .arg(provider.skip_permission_flag())
-       .arg("--output-format").arg("text")
-       .arg("--verbose")
-       .arg("--prompt").arg(prompt);
+    // 플래그 구성은 provider에 위임한다 (CLI마다 플래그 체계가 다르다)
+    cmd.args(provider.build_args(prompt));
 
     if let Some(dir) = provider.working_dir() {
         cmd.current_dir(dir);
@@ -294,7 +316,7 @@ fn build_command(provider: &dyn CliProvider, prompt: &str) -> Command {
 }
 ```
 
-`#[cfg(target_os = "windows")]` 조건부 컴파일로 Windows에서만 `CREATE_NO_WINDOW` 플래그를 설정한다. 크로스 플랫폼 빌드에서 이런 분기는 Rust의 `cfg` 매크로가 깔끔하게 처리해준다.
+`#[cfg(target_os = "windows")]` 조건부 컴파일로 Windows에서만 `CREATE_NO_WINDOW` 플래그를 설정한다. 크로스 플랫폼 빌드에서 이런 분기는 Rust의 `cfg` 매크로가 깔끔하게 처리해준다. (스트리밍용 `build_async_command`는 같은 방식으로 `tokio::process::Command`를 만든다.)
 
 ### Tokio 비동기 + stdout 스트리밍
 
@@ -397,9 +419,11 @@ function useAgentOutput() {
 }
 ```
 
-줄 단위로 emit하기 때문에 사용자는 에이전트가 "생각하는 과정"을 실시간으로 볼 수 있다. ChatGPT나 Claude 웹에서 응답이 한 글자씩 나오는 것과 비슷한 경험을 CLI 기반 도구에서 재현한 것이다.
+줄 단위로 emit하기 때문에 CLI가 출력을 내보내는 대로 사용자가 바로 볼 수 있다. ChatGPT나 Claude 웹에서 응답이 나오는 것과 비슷한 경험을 CLI 기반 도구에서 노린 것이다.
 
 > 스트리밍의 핵심은 "줄 단위"다. `BufReader::lines()`가 줄바꿈을 만날 때마다 즉시 emit하므로, CLI가 한 줄을 출력하는 순간 프론트엔드에 반영된다. 전체 출력을 기다렸다가 한 번에 보여주는 것과 체감이 완전히 다르다.
+
+다만 이 파이프라인은 CLI가 stdout으로 내보낸 것을 그대로 전달할 뿐이다. `--output-format text`에서는 CLI가 출력을 내보내는 시점에 따라 실시간성이 제한될 수 있다(응답이 끝날 때 한꺼번에 나올 수도 있다). 점진적으로 받으려면 `--output-format stream-json`(토큰 단위는 `--include-partial-messages` 추가)으로 받아 이벤트를 파싱해야 한다.
 
 ## 5. 세션 & 체크포인트
 
@@ -491,7 +515,7 @@ impl SessionManager {
     }
 
     fn estimate_usage(&self, input: &str, output: &str) -> TokenUsage {
-        // 보수적 휴리스틱: 문자 수 / 3 ≈ 토큰 수
+        // 단순 휴리스틱: 문자 수 / 3 ≈ 토큰 수 (한국어에서는 과소 추정)
         TokenUsage {
             input_tokens: (input.chars().count() / 3) as u32,
             output_tokens: (output.chars().count() / 3) as u32,
@@ -516,7 +540,7 @@ impl SessionManager {
 }
 ```
 
-토큰 사용량 추정은 `(chars.count() / 3) as u32`로 한다. 정확한 토큰 수를 알려면 토크나이저를 돌려야 하지만, CLI 출력에서 토큰 수를 직접 가져올 수 없는 상황에서 보수적 휴리스틱을 적용했다. 한국어는 토큰 효율이 영어보다 낮으므로 실제보다 적게 나올 수 있지만, 대략적인 사용량 추적에는 충분하다.
+토큰 사용량 추정은 `(chars.count() / 3) as u32`로 한다. 정확한 토큰 수를 알려면 토크나이저를 돌려야 하지만, CLI 출력에서 토큰 수를 직접 가져올 수 없는 상황에서 단순 휴리스틱을 적용했다. 영어 기준의 어림값이라, 글자당 1토큰 이상 나오기 쉬운 한국어에서는 실제보다 크게 적게 나온다. 한국어 비중이 높은 세션이라면 이 값은 상대 비교용 정도로만 봐야 한다.
 
 ### Checkpoint 시스템
 
@@ -850,11 +874,11 @@ function OutputViewer({ output }: { output: string[] }) {
 
 현재 한계도 뚜렷하다.
 
-**CLI 프로세스 관리의 복잡성.** subprocess를 직접 관리하는 건 예상보다 까다롭다. 프로세스가 hang 걸리거나, 예상치 못한 stderr 출력이 나오거나, exit code가 비정상인 경우를 모두 처리해야 한다. 특히 Windows에서 프로세스 종료가 깔끔하지 않을 때가 있다.
+**CLI 프로세스 관리의 복잡성.** subprocess를 직접 관리하는 건 예상보다 까다롭다. 프로세스가 hang 걸리거나, 예상치 못한 stderr 출력이 나오거나, exit code가 비정상인 경우를 모두 처리해야 한다. 특히 Windows에서 프로세스 종료가 깔끔하지 않을 때가 있다. 돌아보면 hang의 원인 일부는 위 코드에 있었을 수도 있다. `execute_cli_streaming`은 stderr를 piped로 열어 두고 읽지 않는데, stderr 출력이 많으면 파이프 버퍼가 차서 자식 프로세스가 쓰기에서 블록될 수 있다. stderr를 별도 태스크로 읽어 비워 주거나(drain), 필요 없다면 `Stdio::null()`로 돌리는 편이 안전하다.
 
-**토큰 추정의 부정확성.** `chars.count() / 3`은 어디까지나 휴리스틱이다. 한국어, 코드, 영어가 섞인 프롬프트에서 실제 토큰 수와 차이가 날 수 있다. CLI가 토큰 사용량을 직접 리포트하는 API가 있다면 정확한 수치를 쓸 수 있겠지만, 현재는 근사값으로 만족하고 있다.
+**토큰 추정의 부정확성.** `chars.count() / 3`은 어디까지나 휴리스틱이다. 특히 한국어가 많은 프롬프트에서는 실제 토큰 수보다 크게 적게 나온다. CLI가 토큰 사용량을 직접 리포트하는 API가 있다면 정확한 수치를 쓸 수 있겠지만, 현재는 근사값으로 만족하고 있다.
 
-**에이전트 간 컨텍스트 전달.** 현재는 에이전트 A의 출력을 에이전트 B의 입력으로 수동 연결하는 구조다. Orchestrator가 자동으로 파이프라이닝하는 기능은 아직 구현 중이다.
+**에이전트 간 컨텍스트 전달.** 현재는 에이전트 A의 출력을 에이전트 B의 입력으로 수동 연결하는 구조다. Orchestrator가 자동으로 파이프라이닝하는 기능은 구현하지 못한 채 멈췄다.
 
 ### 그리고 멈췄다
 
@@ -878,11 +902,11 @@ function OutputViewer({ output }: { output: string[] }) {
 
 두 번째로 중요한 결정은 **9개 에이전트로의 역할 분리**다. 이건 "만능 AI"보다 역할을 좁힌 전문 에이전트가 더 나은 결과를 내는 경험에서 비롯됐다. 시스템 프롬프트에 "당신은 코드 리뷰 전문가입니다. 구현은 하지 마세요."라고 명시하는 것만으로도, 리뷰 품질이 체감할 수 있을 만큼 올라갔다.
 
-세 번째는 **줄 단위 실시간 스트리밍**이다. 전체 출력을 기다렸다가 한 번에 보여주는 것과, 줄이 나올 때마다 바로 보여주는 것은 체감이 완전히 다르다. 에이전트가 "생각하고 있다"는 피드백을 주는 것만으로 사용자 경험이 크게 개선된다.
+세 번째는 **줄 단위 실시간 스트리밍**이다. 전체 출력을 기다렸다가 한 번에 보여주는 것과, 줄이 나올 때마다 바로 보여주는 것은 체감이 완전히 다르다. 에이전트가 "생각하고 있다"는 피드백을 주는 것만으로 사용자 경험이 크게 개선된다. 다만 실시간성은 CLI의 출력 형식에 달려 있어서, 점진적으로 받으려면 `--output-format stream-json`(토큰 단위는 `--include-partial-messages` 추가)을 파싱해야 한다.
 
 > 1. **CliProvider 트레이트** — LLM 교체 비용을 최소화. 새 CLI 도구를 30분 안에 통합 가능
 > 2. **역할 분리** — "만능"보다 "전문"이 낫다. 시스템 프롬프트의 역할 경계가 출력 품질을 결정한다
-> 3. **줄 단위 스트리밍** — CLI 도구에서도 ChatGPT 수준의 실시간 피드백 경험을 구현할 수 있다
+> 3. **줄 단위 스트리밍** — CLI 도구에서도 출력이 나오는 대로 보여주는 실시간 피드백을 만들 수 있다(메시지 단위는 `stream-json` 파싱, 토큰 단위는 `--include-partial-messages` 추가 필요)
 > 4. **Local-first** — 데이터가 로컬에 남고, 앱이 자격 증명을 모르는 구조가 보안과 프라이버시 면에서 유리하다
 
 CLI를 반복 실행하던 것에서, 9개 전문 에이전트를 대시보드에서 오케스트레이션하는 것으로. 도구의 형태가 바뀌면 작업 방식이 바뀐다. 비록 이 도구가 제품으로 완성되지는 못했지만, 직접 만들어보면서 얻은 설계 감각 — 트레이트 추상화, 스트리밍 아키텍처, 세션 관리 — 은 프레임워크를 쓸 때도 "왜 이렇게 동작하는지"를 이해하는 기반이 된다. 때로는 완성하지 못한 프로젝트가 가장 많이 가르쳐준다.

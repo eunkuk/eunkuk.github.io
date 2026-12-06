@@ -109,12 +109,12 @@ description: "유전자검사 서비스에 벤더사가 붙기 시작하면, 단
 현재 기준으로는 **아직 완전한 테넌트는 아니다.**
 
 - 벤더별 관리자 조직이 따로 있나? → 아직 없다. 우리 Admin이 대행한다.
-- 벤더별 회원이 있나? → 없다. B2B 대상자는 이용권에 스냅샷으로 붙는다.
+- 벤더별 회원/주문/검사 내역이 섞이면 안 되나? → 그렇다. 각 벤더의 이용권과 검사 내역은 섞이면 안 된다. 다만 벤더별 회원 풀은 없고, B2B 대상자는 이용권에 스냅샷으로 붙는다.
 - 벤더별 상품 구성이 다른가? → 다르다. 플랜과 검사 항목이 벤더마다 다르다.
 - 벤더별 결과지가 다른가? → 다르다. 템플릿이 벤더마다 다르다.
 - 벤더별 정산이 있나? → 아직 아니다.
 
-5개 중 2개만 YES다. 나머지는 아직 우리 조직이 대행하고 있다.
+5개 중 3개가 YES다. 데이터는 벤더별로 섞이면 안 되고, 상품과 결과지도 다르다. 하지만 벤더가 직접 로그인하지 않고(관리는 우리 Admin이 대행), 정산도 분리되어 있지 않다. 데이터를 다루는 운영 주체는 아직 우리 조직 하나다.
 이 상태에서 풀 멀티테넌시를 도입하면 **현재 없는 문제를 미리 해결하는 과설계**가 된다.
 
 ---
@@ -130,7 +130,7 @@ description: "유전자검사 서비스에 벤더사가 붙기 시작하면, 단
 그런데 실제로는 그 뒤에 붙는 설정이 훨씬 많다.
 
 - 검사 상품 이름
-- 플랜별 검사 항목 구성 (SNP 세트, 가중치, 등급 기준)
+- 플랜별 검사 항목 구성 (어떤 항목·SNP 세트를 넣을지, 등급 기준)
 - 결과지 문구와 참고 문헌
 - 관리자 권한 범위
 - 정산 기준과 대시보드 지표
@@ -226,21 +226,33 @@ voucher_kit                      b2b_voucher_kit
 
 `member`, `voucher`, `voucher_kit`에 `tenant_id`를 추가하는 대신, B2B는 아예 다른 테이블로 분리했다. 이유는 단순하다.
 
-- 기존 B2C 코드에 영향 제로
+- 기존 B2C 회원/이용권 경로에 영향 없음 (plan 생성 경로만 vendor_id를 지정해야 한다)
 - B2B 전용 생명주기(발급→키트→검사→완료)가 B2C와 다름
 - 기존 공통 조회/리포트 경로가 `VoucherKit → Voucher → Member` 전제를 갖고 있어서, `tenant_id`를 붙여도 B2B 경로는 따로 만들어야 함
 
 ### Plan이 핵심 축이다
 
-벤더마다 검사 항목, 등급 기준, SNP 가중치가 다른 건 결국 **Plan 하나 만들면 해결되는 구조**다.
+벤더마다 검사 항목 구성과 등급 기준이 다른 건 결국 **Plan 하나 만들면 해결되는 구조**다. (같은 SNP의 OR/Beta 가중치는 연구 근거에서 오는 값이라 원칙적으로 벤더 간에 동일하다. 다만 `weighted_info`가 플랜 단위로 저장돼 있어서, 이 값을 플랜마다 복사해 들고 있게 된다. 이 중복을 어떻게 다뤘는지는 [SNP 마커 정규화 글](/posts/snp-marker-normalization-pragmatic-choice/)에서 다룬다.)
 
 기존 `plan_gene_config`, `plan_gene_grade_config`, `weighted_info`는 이미 `plan_id` FK로 스코프가 나뉘어 있다. 벤더사별로 Plan을 생성하고, 그 Plan에 설정을 붙이면 끝이다.
 
 그래서 기존 `plan` 테이블에 `vendor_id` 컬럼 하나만 추가했다. 이것이 유일한 기존 테이블 변경이다.
 
 ```sql
-ALTER TABLE plan ADD COLUMN vendor_id BIGINT NOT NULL;
+-- 1. nullable로 먼저 추가
+ALTER TABLE plan ADD COLUMN vendor_id BIGINT NULL;
+
+-- 2. 기존 플랜은 자사 vendor(id=1)로 백필
+UPDATE plan SET vendor_id = 1 WHERE vendor_id IS NULL;
+
+-- 3. NOT NULL + FK (MariaDB 기준. PostgreSQL이라면 ALTER COLUMN vendor_id SET NOT NULL)
+ALTER TABLE plan MODIFY COLUMN vendor_id BIGINT NOT NULL;
+ALTER TABLE plan ADD CONSTRAINT fk_plan_vendor FOREIGN KEY (vendor_id) REFERENCES vendor (id);
 ```
+
+MariaDB에서 바로 NOT NULL로 추가하면 기존 행이 0으로 채워져 존재하지 않는 vendor를 가리키게 되고 FK도 걸 수 없다. 그래서 nullable로 추가한 뒤 백필하고 NOT NULL과 FK를 건다.
+
+자사 vendor 행(id=1)이 먼저 있어야 한다(아래 참고). 컬럼이 NOT NULL이 되므로 플랜을 생성하는 기존 경로도 vendor_id를 채우도록 손봐야 한다.
 
 `plan_type`(BASE_PLAN/ADDON)은 플랜의 구조적 역할을 구분하는 축이고, `vendor_id`는 플랜의 소유자를 구분하는 축이다. 이 두 축은 독립적이다.
 
@@ -271,18 +283,18 @@ vendor
 
 | 항목 | 풀 멀티테넌시 | B2B 오버레이 (우리 선택) |
 |------|-------------|----------------------|
-| 기존 테이블 변경 | member, voucher 등에 `tenant_id` 추가 | **변경 없음** (plan에 vendor_id만 추가) |
+| 기존 테이블 변경 | member, voucher 등에 `tenant_id` 추가 | **plan에 vendor_id만 추가** (B2C 회원/이용권 테이블은 변경 없음) |
 | B2B 데이터 | 기존 테이블 행 단위 분리 | **별도 테이블** (b2b_voucher, b2b_voucher_kit) |
 | 인증 | TenantResolver, JWT tenantId | Admin이 대행 (벤더 로그인 없음) |
 | 리포트 | 공통 resolver + tenant 분기 | **B2B 전용 resolver 신규 작성** |
 | 회원 | 기존 member에 tenant_id | B2B에 회원 개념 없음 (스냅샷) |
 | 확장 비용 | 높음 (전면 리팩토링) | 낮음 (신규 테이블 추가) |
-| 격리 수준 | 완전 (모든 쿼리에 tenant 조건) | 구조적 (테이블 자체가 분리) |
+| 격리 수준 | 완전 (모든 쿼리에 tenant 조건) | B2C↔B2B는 구조적 분리(테이블), 벤더 간은 vendor 조건에 의존 (현재는 Admin 대행이라 위험 낮음) |
 
 핵심 트레이드오프는 이거다.
 
 - 풀 멀티테넌시는 **하나의 통합된 데이터 모델** 위에 tenant 축을 넣는다. 깔끔하지만, 기존 코드 전체에 영향이 간다.
-- B2B 오버레이는 **기존 모델은 유지하고 옆에 B2B 모델을 세운다**. 기존 코드 영향 제로지만, 두 벌의 모델이 생긴다.
+- B2B 오버레이는 **기존 모델은 유지하고 옆에 B2B 모델을 세운다**. 기존 B2C 회원/이용권 코드에는 영향이 없지만(plan 생성 경로만 vendor_id 지정 필요), 두 벌의 모델이 생긴다. 또 벤더 A·B는 같은 `b2b_voucher`를 쓰므로, 벤더 간 격리는 테이블이 아니라 vendor 조건에 달려 있다.
 
 지금 단계에서는 후자가 맞다고 판단했다. 기존 B2C가 안정적으로 돌아가고 있고, B2B 벤더 수가 아직 적고, 관리도 Admin이 대행하는 상황이기 때문이다.
 
@@ -356,8 +368,8 @@ public interface B2bReportPolicy {
 
 우리가 내린 판단은 이렇다.
 
-1. **벤더는 아직 완전한 테넌트가 아니다.** 관리자 조직, 회원, 정산이 아직 우리 기준이다.
-2. **기존 B2C를 건드리지 않는 B2B 오버레이가 현실적이다.** 별도 테이블 3개 + Plan에 vendor_id 하나.
+1. **벤더는 아직 완전한 테넌트가 아니다.** 벤더별 데이터 격리 요구는 이미 있지만, 관리자 조직, 회원, 정산이 아직 우리 기준이다.
+2. **기존 B2C를 건드리지 않는 B2B 오버레이가 현실적이다.** 별도 테이블 3개 + Plan에 vendor_id 하나. (플랜 생성 경로만 예외)
 3. **나중에 풀 멀티테넌시로 가는 길은 열어뒀다.** 회사 자체 벤더 등록, vendor_id NOT NULL 패턴, 리포트 경로 분리.
 
 > 멀티테넌시는 "할 것인가 말 것인가"의 이분법이 아니다.

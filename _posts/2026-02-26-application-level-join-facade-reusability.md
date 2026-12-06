@@ -10,6 +10,8 @@ description: "Facade에 공용 로직을 모으면서 발견한 것 — Reposito
 
 ---
 
+> 이 글의 코드 예시(주문·결제·상품)는 구조를 설명하기 쉽도록 일반적인 커머스 도메인으로 바꿔 썼다. 실제 도메인은 이용권·키트·유전자 검사 결과다.
+
 ## 1. 상황
 
 > 이 글은 [Facade의 위치와 트랜잭션 경계](/posts/spring-boot-facade-transaction-architecture/)와 [경량 CQRS — Command/Query 분리](/posts/lightweight-cqrs-facade-separation/)의 연장이다. 이전 글에서 Facade를 **어디에** 두고, Command와 Query를 **어떻게** 분리하는지를 다뤘다면, 여기서는 Facade 재활용 과정에서 쿼리 전략이 **어떻게 바뀌었는지**를 기록한다.
@@ -177,7 +179,7 @@ public Payment findByOrderId(Long orderId) {
 
 ### 실제 효과: 4테이블 JOIN → 단일 테이블 쿼리들
 
-단순한 예시에서는 차이가 작아 보인다. 하지만 실제 코드에서는 복합 조회가 있었다.
+단순한 예시에서는 차이가 작아 보인다. 하지만 실제 코드에서는 더 복잡한 복합 조회가 있었다.
 
 ```java
 // Before: 4테이블 JOIN

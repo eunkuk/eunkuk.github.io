@@ -35,16 +35,16 @@ description: "외부 인프라 없이 JVM 임베디드로 분산 큐·맵·토�
 | 큐 | SQS Queue | List/Stream | **IQueue** |
 | 키-값 저장 | DynamoDB 등 별도 | Redis Hash/String | **IMap** |
 | Pub/Sub | SNS 연동 | Redis Pub/Sub | **ITopic** |
-| Visibility Timeout | 네이티브 지원 | 직접 구현 | 앱 레벨 구현 |
-| 중복 제거 | FIFO Queue 네이티브 | 직접 구현 | 앱 레벨 구현 |
-| 재시도/DLQ | DLQ 네이티브 | 직접 구현 | 앱 레벨 구현 |
+| Visibility Timeout | 네이티브 지원 | 직접 구현 | 앱 레벨 구현 필요 |
+| 중복 제거 | FIFO Queue 네이티브 | 직접 구현 | 앱 레벨 구현 필요 |
+| 재시도/DLQ | DLQ 네이티브 | 직접 구현 | 앱 레벨 구현 필요 |
 | 운영 비용 | AWS 요금 | 서버 + 메모리 | **앱 힙 메모리** |
 
 Hazelcast Embedded의 매력은 명확하다. **외부 프로세스가 없다.** 앱을 띄우면 분산 데이터 구조가 같이 뜬다. 같은 네트워크에 있는 다른 인스턴스를 multicast로 자동 발견하고 클러스터를 형성한다.
 
 반면 SQS가 네이티브로 제공하는 Visibility Timeout, 중복 제거, DLQ 같은 기능은 직접 구현해야 한다. 이 부분이 실제로 얼마나 부담인지 확인하기 위해 PoC를 만들었다.
 
-소스 코드: [eunkuk/hazelcast-test](https://github.com/eunkuk/hazelcast-test) (Spring Boot 3.4.4, Hazelcast 5.3.6)
+소스 코드: [eunkuk/hazelcast-test](https://github.com/eunkuk/hazelcast-test) (저장소 기준 Spring Boot 3.4.4, Hazelcast 5.3.6)
 
 ---
 
@@ -100,7 +100,7 @@ public HazelcastInstance hazelcastInstance() {
 
 ### b) SQS 기능 패리티 — 어디까지 재현했는가
 
-`DistributedEvent` 모델이 SQS의 핵심 기능을 앱 레벨 필드로 구현한다:
+`DistributedEvent` 모델이 SQS의 핵심 기능을 앱 레벨 필드로 흉내 낸다(일부는 필드만 있다):
 
 ```java
 public class DistributedEvent implements Serializable {
@@ -110,11 +110,11 @@ public class DistributedEvent implements Serializable {
     private String payload;
     private EventStatus status;
 
-    // SQS Visibility Timeout 대체
-    private long visibilityTimeoutMs = 30000;
+    // 지연 전달(재시도 지연) — 이름과 달리 SQS Visibility Timeout은 아니다
+    private long visibilityTimeoutMs = 30000; // 설정만 되고 실제로 쓰이지 않는다
     private Instant visibleAfter;
 
-    // FIFO Queue 대체
+    // FIFO 그룹 ID — 필드만 있고 순서 보장 로직은 없다
     private String messageGroupId;
 
     // 중복 제거 대체
@@ -135,13 +135,17 @@ SQS 기능별로 대응하면:
 
 | SQS 기능 | Hazelcast PoC 구현 방식 |
 |----------|----------------------|
-| Visibility Timeout | `visibleAfter` 필드 + 컨슈머가 poll 시 체크, 미도래 시 re-enqueue |
-| FIFO (순서 보장) | `messageGroupId` 필드 |
-| 중복 제거 | `deduplicationId` + 로컬 캐시 (`Map<String, Instant>`) |
+| Visibility Timeout | 미구현 (`visibleAfter`는 지연 전달용) |
+| FIFO (순서 보장) | `messageGroupId` 필드만 정의, 순서 보장은 미구현 |
+| 중복 제거 | `deduplicationId` + 처리 완료 후 노드 로컬 캐시(`Map<String, Instant>`)에 등록 |
 | DLQ (재시도 소진) | `retryCount`/`maxRetries` + 초과 시 FAILED 마킹 |
-| 재시도 딜레이 | `retryDelayMs` + `visibleAfter` 재설정 |
+| 재시도 딜레이 | `retryDelayMs` + `visibleAfter` 재설정. 컨슈머가 poll 시 체크하고, 미도래 시 re-enqueue |
 
-### c) 컨슈머: 5-스레드 폴링 + Visibility Timeout 체크
+SQS의 Visibility Timeout은 원래 수신한 메시지를 처리하는 동안 다른 컨슈머에게 숨겼다가, 컨슈머가 삭제하지 못하고 죽으면 다시 보이게 하는 기능이다. PoC는 `poll()`로 메시지를 큐에서 아예 꺼내므로, 처리 중에 노드가 죽으면 그 메시지는 유실된다. `visibilityTimeoutMs` 필드도 값만 받아둘 뿐 어디에서도 쓰이지 않는다.
+
+중복 제거도 한계가 있다. 처리한 ID를 각 노드의 로컬 `HashMap`에 기록하기 때문에, 같은 메시지가 다른 노드로 가면 걸러지지 않는다. 분산 환경에서 제대로 하려면 ID 저장소를 `IMap` 같은 공유 구조로 둬야 한다.
+
+### c) 컨슈머: 5-스레드 폴링 + 지연 전달 체크
 
 `EventConsumerService`가 이벤트를 소비한다. 핵심 로직:
 
@@ -170,7 +174,7 @@ private void processEvents(int threadId) {
         DistributedEvent event = eventQueue.poll(3, TimeUnit.SECONDS);
 
         if (event != null) {
-            // 1. Visibility Timeout 체크
+            // 1. 지연 전달 체크 (visibleAfter)
             if (event.getVisibleAfter() != null && Instant.now().isBefore(event.getVisibleAfter())) {
                 eventQueue.offer(event); // 아직 안 보이는 메시지 → 다시 큐로
                 continue;
@@ -210,7 +214,9 @@ private void processEvents(int threadId) {
 }
 ```
 
-SQS에서 네이티브로 제공하는 것들 — Visibility Timeout, 중복 제거, 재시도/DLQ — 을 전부 앱 코드로 구현하고 있다. 동작은 하지만 코드가 상당히 길다.
+SQS에서 네이티브로 제공하는 것들 — 지연 전달, 중복 제거, 재시도/DLQ — 을 앱 코드로 흉내 내고 있다. 동작은 하지만 코드가 상당히 길고, 그러고도 진짜 Visibility Timeout과 FIFO 순서 보장은 빠져 있다.
+
+지연 전달 방식에도 한계가 있다. 미도래 메시지를 꺼냈다가 바로 다시 `offer`하므로, 큐에 지연 메시지만 남으면 컨슈머 스레드들이 대기 없이 poll/offer를 반복하는 busy loop가 된다. 실제로 쓰려면 지연 큐를 따로 두거나 스케줄러로 재투입해야 한다.
 
 ### d) 프로듀서: IMap 저장 → IQueue 투입 → ITopic 발행
 
@@ -245,6 +251,8 @@ public DistributedEvent produceEvent(String eventType, String payload, ...) {
 
 IMap에 저장 → IQueue에 투입 → ITopic으로 브로드캐스트. 세 개의 분산 데이터 구조가 하나의 흐름으로 엮인다.
 
+다만 이 순서에는 레이스가 있다. `offer` 성공 직후 다른 노드의 컨슈머가 이미 꺼내서 PROCESSING/COMPLETED로 바꿨을 수 있는데, 프로듀서가 뒤늦게 `QUEUED`로 `eventMap.put`을 하면 그 상태를 덮어쓴다. 상태를 `QUEUED`로 먼저 저장한 뒤 `offer`하고, 실패하면 상태를 되돌리는 쪽이 맞다.
+
 ### e) 멀티노드 추적
 
 `ServerIdentificationService`가 각 노드에 고유 ID를 부여한다:
@@ -267,13 +275,13 @@ public void init() {
 
 | 항목 | 문제 |
 |------|------|
-| **SQS 기능 패리티가 앱 코드** | Visibility Timeout, 중복 제거, FIFO 등이 SQS에서는 네이티브지만, Hazelcast에서는 전부 앱 레벨 구현. 유지보수 부담이 큼 |
+| **SQS 기능 패리티가 앱 코드** | Visibility Timeout, 중복 제거, FIFO 등이 SQS에서는 네이티브지만, Hazelcast에서는 전부 앱 레벨 구현. PoC에서도 Visibility Timeout과 FIFO 순서 보장은 구현하지 못함. 유지보수 부담이 큼 |
 | **힙 메모리 의존** | 모든 데이터가 JVM 힙에 존재. 큐가 커지면 앱 메모리에 직접 영향 |
 | **영속성** | 기본적으로 인메모리. 전체 클러스터가 내려가면 데이터 유실. MapStore로 DB 백업 가능하지만 추가 구현 필요 |
 | **Multicast 제약** | 클라우드(AWS, GCP)에서 multicast 안 됨. TCP-IP 또는 Kubernetes 디스커버리 플러그인 필요 |
 | **운영 가시성** | SQS Console, Redis CLI 같은 성숙한 운영 도구 부재. Hazelcast Management Center는 유료 |
 
-PoC의 `EventConsumerService`를 보면 문제가 체감된다. Visibility Timeout 체크, 중복 제거, 재시도 딜레이, DLQ 마킹 — 이 로직이 전부 앱 코드에 있다. SQS를 쓰면 SDK 호출 한 줄로 끝나는 일이다.
+PoC의 `EventConsumerService`를 보면 문제가 체감된다. 지연 전달 체크, 중복 제거, 재시도 딜레이, DLQ 마킹 — 이 로직이 전부 앱 코드에 있다. SQS를 쓰면 SDK 호출 한 줄로 끝나는 일이다.
 
 > "SQS의 기능을 Hazelcast 위에 직접 만드는 건, SQS가 해주는 일을 내가 떠안는 것이다."
 
@@ -291,13 +299,15 @@ Hazelcast Embedded는 **외부 인프라 없이 분산 데이터 구조를 쓸 �
 
 **Hazelcast Embedded가 적합한 경우:**
 - 캐시 + 간단한 분산 맵/큐가 필요한 경우
-- 메시징 시맨틱이 단순한 경우 (Visibility Timeout, Exactly-Once 불필요)
+- 메시징 시맨틱이 단순한 경우 (Visibility Timeout, 중복 제거 불필요)
 - 인프라 운영이 불가능하거나 극도로 제한된 환경
 
 **부적합한 경우:**
-- SQS 수준의 보장이 필요한 경우 (Visibility Timeout, Exactly-Once, DLQ)
+- SQS 수준의 보장이 필요한 경우 (Visibility Timeout, DLQ, FIFO 중복 제거)
 - 큐 크기가 커질 수 있는 경우 (힙 메모리 제약)
 - 클라우드 환경에서 운영해야 하는 경우 (multicast 제약)
+
+참고로 SQS도 Standard 큐는 at-least-once이고, exactly-once 처리는 FIFO 큐의 중복 제거 윈도 안에서만 보장된다.
 
 결론은 **인프라 비용 vs 코드 복잡도의 트레이드오프**다. 외부 인프라를 운영하는 비용을 줄이려 했지만, 그 비용이 앱 코드의 복잡도로 전이된다. 우리 경우 SQS/Redis를 유지하는 것이 더 단순했다.
 

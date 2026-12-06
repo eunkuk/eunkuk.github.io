@@ -34,19 +34,21 @@ gene 테이블
 
 항목이 20개를 넘어가면서 문제가 보이기 시작했다.
 
-### 부분 조회가 안 된다
+### 부분 조회가 불편하다
 
-특정 항목만 꺼내려면 `JSON_EXTRACT`를 써야 하는데, MariaDB에서는 JSON 내부 필드에 인덱스를 걸 수 없다.
+특정 항목만 꺼내려면 `JSON_EXTRACT`를 써야 한다. MariaDB는 JSON 내부 필드에 인덱스를 직접 걸 수는 없고, `JSON_VALUE`로 뽑아낸 가상 컬럼(generated column)을 따로 만들어 거기에 인덱스를 걸어야 한다.
 
 ```sql
 -- vitamin_d 결과만 조회하고 싶다
 SELECT JSON_EXTRACT(results, '$.vitamin_d') FROM gene WHERE gene_id = 1;
--- 인덱스 활용 불가, 풀스캔
+-- 행은 gene_id(PK)로 바로 찾지만, vitamin_d 값으로 검색하려면 가상 컬럼 + 인덱스가 따로 필요하다
 ```
 
-### 부분 업데이트가 안 된다
+다만 이건 지금 당장 필요한 건 아니었다. 뒤에서 보듯 실제 조회는 항상 gene_id로 전체를 가져가기 때문이다. 언젠가 필요해질 수 있는 제약 정도로 적어둔다.
 
-한 항목만 바꾸려고 해도 전체 JSON을 읽고, 수정하고, 다시 저장해야 한다.
+### 부분 업데이트가 번거롭다
+
+MariaDB에도 `JSON_SET`으로 한 키만 바꾸는 방법은 있다. 하지만 JPA에서 results를 `String`으로 매핑해 쓰다 보니 이런 기능을 활용하기 번거로웠고, 결국 한 항목만 바꾸려고 해도 전체 JSON을 읽고, 수정하고, 다시 저장했다.
 
 ```java
 // JSON 컬럼 시절의 업데이트
@@ -63,9 +65,13 @@ geneRepository.save(gene);                          // 5. 전체 저장
 
 JPA 엔티티에서 results 필드는 그냥 `String`이다. 어떤 키가 들어있는지, 값이 숫자인지 문자인지 컴파일러가 모른다. 필드명에 오타를 내도 런타임까지 발견할 수 없다.
 
+물론 이건 EAV로 바꾼다고 저절로 풀리는 문제는 아니다. EAV의 `attribute_key`도 문자열이라 오타는 똑같이 런타임에야 드러난다. 이 문제를 실제로 줄여준 건 EAV 자체가 아니라, 뒤에서 볼 `PlanGeneConfig` 메타데이터 테이블로 키 목록을 한 곳에서 볼 수 있게 된 것이다.
+
 ### 플랜별 동적 항목
 
 가장 큰 문제는 플랜마다 검사 항목이 다르다는 점이었다. PRO 플랜은 26개 항목, BASIC은 12개. JSON 스키마를 고정할 수가 없다. 어느 플랜에서 어떤 키를 쓰는지를 JSON 자체만으로는 알 수 없다.
+
+정리하면, 전환을 밀어붙인 건 부분 조회가 아니라 나머지 세 가지였다. 한 항목만 고칠 때도 JSON 문자열을 통째로 다시 써야 했고, 어떤 키가 들어있는지 스키마가 보이지 않았고, 플랜별로 달라지는 항목을 메타데이터와 연결할 방법이 없었다.
 
 ---
 
@@ -168,7 +174,7 @@ resultsMap.forEach((key, value) -> {
 });
 ```
 
-이 방식으로 **평균 62%의 저장 공간을 절약**했다.
+값이 없는 항목은 행을 만들지 않으니, NULL을 저장하느라 공간을 쓰는 일이 없다.
 
 ### PlanGeneConfig로 EAV의 약점을 보완했다
 
@@ -224,10 +230,12 @@ public class GeneResult {
         result.attributeValue = attributeValue;
         return result;
     }
+
+    // ... (이하 생략)
 }
 ```
 
-JSON 컬럼이 사라지고, 한 행이 하나의 검사 항목 결과를 담는다. 정적 팩토리 메서드로 생성하고, `@DynamicInsert`/`@DynamicUpdate`로 변경된 필드만 쿼리에 포함한다.
+JSON 컬럼이 사라지고, 한 행이 하나의 검사 항목 결과를 담는다. 생성은 정적 팩토리 메서드로 한다.
 
 ### 조회: 한 번의 쿼리, Java Stream 변환
 
@@ -274,7 +282,7 @@ public Map<String, String> getResultsAsMapWithSort(Long geneId, Long planId) {
 
 `LinkedHashMap`을 써서 정렬 순서를 보존한다. SQL에서 `ORDER BY`를 쓰는 대신 Java에서 정렬하는 이유는, 정렬 기준이 다른 테이블(`plan_gene_config`)에 있기 때문이다.
 
-### 저장: Upsert 로직으로 멱등성 보장
+### 저장: Upsert 로직으로 재계산 대응
 
 ```java
 // GeneResultDomainService
@@ -300,12 +308,14 @@ public void saveResults(Long geneId, Map<String, String> resultsMap) {
     });
 
     if (!toSave.isEmpty()) {
-        geneResultRepository.saveAll(toSave); // 배치 저장
+        geneResultRepository.saveAll(toSave); // 한 트랜잭션 안에서 일괄 저장
     }
 }
 ```
 
-기존 결과가 있으면 업데이트, 없으면 생성. `saveAll()`로 배치 처리해서 N+1을 방지한다. 재계산을 여러 번 돌려도 결과가 같다 — 멱등성.
+기존 결과가 있으면 업데이트, 없으면 생성. `saveAll()`로 한 트랜잭션 안에서 일괄 저장한다(내부적으로는 `save()` 반복이고, IDENTITY 전략이라 JDBC 배치 insert가 되지는 않는다). 같은 입력으로 재계산을 여러 번 돌려도 결과가 같다.
+
+다만 완전한 멱등성은 아니다. 재계산 결과에서 빠진 키 — 값이 비어서 건너뛴 항목이나 더 이상 계산하지 않는 항목 — 의 기존 행은 지워지지 않고 이전 값으로 남는다. 또 위 DDL 기준으로는 `(gene_id, attribute_key)` UNIQUE 제약이 없어서, 같은 검사를 동시에 재계산하면 양쪽 모두 "기존 행 없음"으로 판단해 중복 행이 생길 수 있다. 조회·저장 쪽 `toMap`에 merge 함수를 넣어둬서 중복 키가 있어도 예외 없이 한쪽 값을 쓰긴 하지만, 사라진 키는 따로 정리해야 하고 `(gene_id, attribute_key)`에는 UNIQUE 제약을 두는 게 안전하다.
 
 ### 동적 항목 관리: PlanGeneConfig
 
@@ -375,7 +385,7 @@ Map<String, String> calculatedScores
     │
     ▼
 GeneResultDomainService.saveResults()
-    │  NULL 필터링, Upsert, 배치 저장
+    │  NULL 필터링, Upsert, 일괄 저장
     ▼
 gene_result 테이블 (EAV)
 ```
@@ -403,10 +413,14 @@ WHERE attribute_key = 'vitamin_d'
 `CAST`가 들어가는 순간 인덱스 활용이 어렵다. JSONB였다면:
 
 ```sql
--- JSONB: 더 자연스럽고, GIN 인덱스를 탈 수 있다
+-- JSONB: 더 자연스럽다
 SELECT COUNT(*)
 FROM gene_result
 WHERE (results->>'vitamin_d')::numeric > 40;
+
+-- 단, GIN 인덱스(jsonb_ops)는 @>, ? 같은 연산자용이라 이런 범위 비교에는 안 쓰인다.
+-- 인덱스를 태우려면 추출값 표현식에 B-tree 인덱스를 걸어야 한다.
+CREATE INDEX idx_vitamin_d ON gene_result (((results->>'vitamin_d')::numeric));
 ```
 
 Wide Table이었다면:
@@ -446,7 +460,7 @@ JSONB라면 숫자, 배열, 객체를 네이티브로 지원한다. Wide Table�
 
 ## 7. EAV는 안티패턴인가
 
-EAV는 데이터베이스 설계에서 대표적인 안티패턴으로 불린다. Bill Karwin의 *SQL Antipatterns*에서도 첫 번째 장에서 다루는 패턴이다. 이유는 명확하다.
+EAV는 데이터베이스 설계에서 대표적인 안티패턴으로 불린다. Bill Karwin의 *SQL Antipatterns*에서도 한 장을 할애해 다룬다. 이유는 명확하다.
 
 - **타입 안전성 없음**: 모든 값이 `VARCHAR`에 저장된다. 숫자, 날짜, 불리언 구분이 없다. `CAST`를 쓰는 순간 인덱스가 무력화된다.
 - **쿼리 복잡도**: 한 엔티티의 속성을 컬럼처럼 보려면 피벗 쿼리가 필요하다. `JOIN`을 속성 수만큼 반복하거나, 앱에서 `List → Map` 변환을 해야 한다.
@@ -498,10 +512,10 @@ EAV는 "최고의 방법"이 아니다. "지금 이 상황에서 가장 현실�
 | 항목 변동 | 자주 추가됨 ✓ | 자주 추가됨 ✓ |
 | SQL 분석 | 불필요 ✓ | SQL 분석 빈번 |
 
-5개 조건 중 4개가 EAV를 가리켰다. JSONB가 유일하게 이기는 건 "항목이 자주 추가될 때"인데, 그건 EAV도 가능하다.
+5개 조건 중 4개는 EAV를 가리켰고, 1개(항목 변동)는 동률이었다. 항목이 자주 추가되는 상황은 JSONB도 EAV도 감당할 수 있다.
 
 EAV의 약점 — 메타데이터 부재, 정렬 정보 없음, 타입 안전성 없음 — 은 `PlanGeneConfig`와 `PlanGeneGradeConfig`라는 별도 테이블로 보완했다. 속성 정의, 정렬 순서, 등급 임계값, 계산 방식까지 데이터로 관리한다. 코드 수정 없이 검사 항목을 추가하고, 등급 기준을 바꿀 수 있다.
 
 > 기술 선택은 제약 조건 안에서의 최적화다. 제약이 없다면 항상 더 좋은 방법이 있다. 하지만 제약이 없는 프로젝트는 없다.
 
-MariaDB를 유지하면서 동적 스키마를 확보하고, NULL 미저장으로 62%의 공간을 절약하고, 메타데이터 테이블로 EAV의 약점을 메꿨다. 완벽하지 않지만 돌아간다. 그리고 돌아가는 코드가 우아한 설계도보다 낫다.
+MariaDB를 유지하면서 동적 스키마를 확보하고, 값이 없는 항목은 행을 만들지 않고, 메타데이터 테이블로 EAV의 약점을 메꿨다. 완벽하지 않지만 돌아간다. 그리고 돌아가는 코드가 우아한 설계도보다 낫다.

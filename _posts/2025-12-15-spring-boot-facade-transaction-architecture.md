@@ -42,7 +42,9 @@ domain  infra  common
 
 핵심 제약이 하나 있다. **`domain`은 `infra`에 의존하지 않는다.** 도메인 코어가 인프라를 모르게 만드는 것이 헥사고날 아키텍처의 기본 원칙이고, Gradle 모듈 경계가 이를 컴파일 타임에 강제한다. `domain`에서 `infra`의 클래스를 import하면 빌드가 깨진다.
 
-Admin과 Service는 같은 도메인 로직을 공유해야 한다. 주문 생성, 결제 처리, 이력 조회 — 이 흐름은 양쪽에서 모두 필요하다. 문제는 이 공유 로직을 어디에 둘 것인가였다.
+Admin과 Service는 같은 도메인 로직을 공유해야 한다. 이용권 발급·사용, 회원 관리, 이력 조회 — 이 흐름은 양쪽에서 모두 필요하다. 문제는 이 공유 로직을 어디에 둘 것인가였다.
+
+> 이 글의 코드 예시 일부(주문·결제·배송)는 구조를 설명하기 쉽도록 일반적인 커머스 도메인으로 바꿔 썼다. 실제 도메인은 이용권·키트·유전자 검사 결과다.
 
 ---
 
@@ -107,7 +109,7 @@ public class MemberFacade {
 }
 ```
 
-`MemberAuthSnapshotService`(Redis 캐시)와 `PasswordEncoder`(Spring Security)는 둘 다 `infra`에 속한다. 이 Facade가 도메인 모듈에 있을 수 없는 이유가 바로 이 의존성이다.
+`MemberAuthSnapshotService`(Caffeine 캐시)와 `PasswordEncoder`(Spring Security)는 둘 다 `infra`에 속한다. 이 Facade가 도메인 모듈에 있을 수 없는 이유가 바로 이 의존성이다. 예시는 단순화했다. 실제 캐시 키는 userId이고, evict는 트랜잭션 커밋 이후에 실행되도록 등록한다([JWT 무효화 글](/posts/jwt-invalidation-without-redis/) 참고).
 
 ### 유형 3: Cross-Domain Aggregation
 
@@ -143,14 +145,12 @@ public class OrderDetailFacade {
 ```
 [Q1] Admin과 Service 양쪽에서 사용?
     YES --> Facade (app-common)
-    NO  --> [Q2] 여러 DomainService 조합?
-        YES --> [Q3] Side Effect (캐시, 보안, 외부 연동)?
-            YES --> Facade (app-common)
-            NO  --> Application Service에서 조합
-        NO  --> DomainService 직접 사용
+    NO  --> [Q2] 여러 DomainService 조합 또는 Side Effect (캐시, 보안, 외부 연동)?
+        YES --> 해당 모듈(admin-api / service-api)의 Application Service에서 조합
+        NO  --> Application Service에서 DomainService 직접 호출
 ```
 
-Q1에서 YES이면 무조건 Facade다. Q2에서 YES이고 Side Effect가 있으면 Facade다. Side Effect가 없으면 Application Service에서 직접 조합해도 된다.
+Q1에서 YES이면 무조건 Facade다. 한쪽에서만 쓰는 로직이면 여러 DomainService를 조합하든, Side Effect가 있든 app-common으로 올리지 않고 그 모듈의 Application Service에서 조합한다. app-common에는 양쪽에서 공유되는 것만 둔다(아래 Rule 2).
 
 ---
 
@@ -165,7 +165,7 @@ Q1에서 YES이면 무조건 Facade다. Q2에서 YES이고 Side Effect가 있으
 ```java
 MemberFacade
   +-- MemberDomainService         // domain
-  +-- MemberAuthSnapshotService   // infra (Redis 캐시)
+  +-- MemberAuthSnapshotService   // infra (Caffeine 캐시)
   +-- PasswordEncoder             // infra (Spring Security)
 
 PostFileFacade
@@ -175,7 +175,7 @@ PostFileFacade
 AuthFacade
   +-- MemberDomainService         // domain
   +-- JwtTokenProvider            // infra (JWT)
-  +-- RefreshTokenService         // infra (Redis)
+  +-- MemberAuthSnapshotService   // infra (Caffeine 캐시, 로그아웃 시 evict)
 ```
 
 세 Facade 모두 인프라 컴포넌트를 주입받는다. 비밀번호 인코딩, 파일 저장, JWT 발급 — 이것들은 비즈니스 규칙이 아니라 애플리케이션 서비스 수준의 조율이다.
@@ -210,15 +210,15 @@ Clean Architecture의 동심원에 대입하면 각 계층의 위치가 명확�
 ```
 +-------------------------------------------------------+
 |  Frameworks & Drivers                                  |
-|  (admin-api, service-api)                  |
+|  (infra -- 캐시, 보안, 외부 연동)                |
 |                                                        |
 |  +---------------------------------------------------+ |
 |  |  Interface Adapters                                | |
-|  |  (app-common -- Facades, DTOs)              | |
+|  |  (admin-api, service-api -- Controller)     | |
 |  |                                                    | |
 |  |  +-----------------------------------------------+ | |
 |  |  |  Application Business Rules                   | | |
-|  |  |  (infra -- 캐시, 보안, 외부 연동)       | | |
+|  |  |  (app-common -- Facades, 유스케이스 조율) | | |
 |  |  |                                               | | |
 |  |  |  +-------------------------------------------+| | |
 |  |  |  |  Enterprise Business Rules                || | |
@@ -229,13 +229,13 @@ Clean Architecture의 동심원에 대입하면 각 계층의 위치가 명확�
 +-------------------------------------------------------+
 ```
 
-DomainService는 Enterprise Business Rules다. "주문의 상태가 CREATED일 때만 결제할 수 있다"는 규칙. Facade는 Interface Adapters다. "주문을 생성하고, 캐시를 갱신하고, 알림을 보낸다"는 유스케이스 조율. 이 둘은 다른 계층에 속한다.
+DomainService는 Enterprise Business Rules다. "주문의 상태가 CREATED일 때만 결제할 수 있다"는 규칙. Facade는 Application Business Rules다. "주문을 생성하고, 캐시를 갱신하고, 알림을 보낸다"는 유스케이스 조율. 이 둘은 다른 계층에 속한다. 그림에서는 `admin-api`·`service-api`를 Controller 기준으로 Interface Adapters에 두었지만, 이 모듈에 함께 있는 Application Service(예: `PostAdminService`)는 Application Business Rules 쪽에 해당한다.
 
 > Facade를 domain에 넣고 싶은 유혹은 "Facade가 DomainService를 조합하니까 도메인의 일부"라는 생각에서 온다. 하지만 Facade의 본질은 조합이 아니라 조율이다. 조합은 비즈니스 규칙이고, 조율은 애플리케이션 로직이다.
 
 ---
 
-## 4. 트랜잭션 전략: Application Service가 유일한 경계
+## 4. 트랜잭션 전략: Application Service가 쓰기 트랜잭션의 유일한 경계
 
 트랜잭션을 어디서 시작할 것인가. 이 질문에 세 가지 선택지가 있었다.
 
@@ -244,8 +244,8 @@ DomainService는 Enterprise Business Rules다. "주문의 상태가 CREATED일 �
 | 위치 | 장점 | 단점 | 판정 |
 |------|------|------|------|
 | Application Service | 가이드 준수, 테스트 용이, 경계 명확 | 위임 boilerplate | 채택 |
-| Facade | 간결, 위임 레이어 제거 | 3개 가이드 문서 위반, 통합 테스트 필수 | 거부 |
-| Controller | Service 레이어 생략 가능 | WebMvcTest 불가, OSIV 의존, 계층 오염 | 절대 거부 |
+| Facade | 간결, 위임 레이어 제거 | 3개 가이드 문서 위반, 트랜잭션 경계 중복·모호 | 거부 |
+| Controller | Service 레이어 생략 가능 | WebMvcTest 불가, TX·영속성 컨텍스트 범위 확장, 계층 오염 | 절대 거부 |
 
 ### 왜 Application Service인가
 
@@ -276,7 +276,7 @@ public class PostAdminService {
 }
 ```
 
-`@Transactional`은 이 Application Service에만 선언한다. Facade에는 `@Transactional`을 붙이지 않는다.
+`@Transactional`은 이 Application Service에만 선언한다. Facade에는 `@Transactional`을 붙이지 않는다. 예외는 읽기 전용 Facade(`MemberQueryFacade`, `OrderDetailFacade` 같은 조회 전용 Facade)의 `@Transactional(readOnly = true)` 하나뿐이다. 쓰기 경로에서는 이 선언이 경계가 아니다. 바깥에 Application Service의 트랜잭션이 이미 있으면 그 트랜잭션에 합류한다. 조회 Service를 생략하고 Controller가 읽기 전용 Facade를 직접 부르는 경우(뒤의 Rule 3)에만 이 선언이 조회 트랜잭션의 경계가 된다.
 
 ### 트랜잭션 전파 흐름
 
@@ -288,18 +288,20 @@ Application Service: createPost() @Transactional  <-- TX 경계 시작
   +-- TX1 시작
   |   |
   |   v
-  |   Facade: createPostMultipart()  --> TX1 참여 (REQUIRED 전파)
+  |   Facade: createPostMultipart()  --> (같은 스레드의 TX1 안에서 실행)
   |     |
   |     +-- DomainService: createPostAndSave()  --> TX1 참여
   |     |
   |     +-- DomainService: updatePostTags()     --> TX1 참여
   |     |
-  |     +-- FileStorageService: upload()        --> TX1 참여
+  |     +-- FileStorageService: upload()        --> TX1 비참여 (S3/로컬 파일)
   |
-  +-- TX1 커밋 (전체 원자적)
+  +-- TX1 커밋 (DB 작업만 원자적)
 ```
 
-Spring의 `@Transactional`은 기본 전파 속성이 `REQUIRED`다. 이미 트랜잭션이 존재하면 그 트랜잭션에 참여한다. Facade에 별도의 `@Transactional`을 선언하지 않아도 Application Service의 트랜잭션에 자동 참여한다. 이것이 핵심이다.
+단, 파일 업로드는 DB 트랜잭션에 참여하지 않는다. TX1이 롤백돼도 이미 올라간 파일은 남는다. 이 부분은 롤백 시 파일을 지우는 보상 처리나, 커밋 후에 업로드하는 방식으로 따로 챙겨야 한다.
+
+Spring의 `@Transactional`은 기본 전파 속성이 `REQUIRED`다. 이미 트랜잭션이 존재하면 그 트랜잭션에 참여한다. Facade에 별도의 `@Transactional`을 선언하지 않아도, Facade는 Application Service가 연 트랜잭션 안에서 같은 스레드로 실행되고, 그 아래 DomainService·Repository 호출은 그 트랜잭션에 자동 참여한다. 이것이 핵심이다.
 
 ### 왜 Facade에 @Transactional을 붙이면 안 되는가
 
@@ -317,7 +319,7 @@ public class MemberFacade {
 
 Facade에 `@Transactional`을 붙이면 세 가지 문제가 생긴다.
 
-1. **테스트가 무거워진다.** Facade를 단위 테스트하려면 트랜잭션 매니저, DataSource가 전부 필요하다. Application Service에 `@Transactional`이 있으면 Facade는 순수한 자바 객체로 테스트할 수 있다.
+1. **테스트가 무거워진다.** `new`로 만든 단위 테스트에서는 프록시가 없어 `@Transactional`이 그냥 무시되지만, Spring 컨텍스트 기반 테스트에서는 Facade의 트랜잭션 동작까지 신경 써야 한다. Application Service에 `@Transactional`이 있으면 Facade는 트랜잭션을 의식하지 않는 순수한 자바 객체로 테스트할 수 있다.
 2. **트랜잭션 경계가 중복된다.** Application Service에도 있고 Facade에도 있으면, 어디가 진짜 경계인지 모호해진다.
 3. **아키텍처 가이드를 위반한다.** "트랜잭션은 Application Service에서만 선언한다"고 명시했다. 1인 개발에서 일관성이 무너지면 가이드의 존재 의의가 사라진다.
 
@@ -337,7 +339,7 @@ public class PostController {
 ```
 
 1. **WebMvcTest 불가.** `@WebMvcTest`는 웹 계층만 로드한다. Controller에 `@Transactional`이 있으면 DataSource가 필요한데, `@WebMvcTest`는 DataSource를 로드하지 않는다.
-2. **OSIV 의존.** Controller에서 트랜잭션이 시작되면 Open Session In View와 엮인다. Lazy Loading이 트랜잭션 안에서 동작하면서 N+1 쿼리의 원인이 된다.
+2. **트랜잭션 범위 확장.** Controller에서 트랜잭션이 시작되면 트랜잭션과 영속성 컨텍스트의 범위가 컨트롤러(응답 변환)까지 넓어진다. 커넥션을 더 오래 잡고, 응답을 만드는 도중의 지연 로딩도 조용히 성공해버려 어디서 쿼리가 나가는지 보이지 않게 된다. (OSIV는 이와 별개의 설정이지만, 영속성 컨텍스트를 뷰까지 끌고 간다는 점에서 같은 종류의 문제다.)
 3. **계층 오염.** Controller는 HTTP 요청을 받아서 Service에 위임하는 역할이다. 트랜잭션 관리까지 맡기면 단일 책임 원칙 위반이다.
 
 ---
@@ -378,7 +380,7 @@ public class VoucherAdminService {
 }
 ```
 
-하지만 V3를 거부한 이유가 있다. Facade에 `@Transactional`을 붙이면 `app-common` 모듈이 트랜잭션 매니저에 의존한다. 이 모듈은 Admin과 Service 양쪽에서 공유되는데, 트랜잭션 설정이 양쪽에서 동일하다는 보장이 없다. 트랜잭션 경계를 각 Application 모듈에서 관리하는 게 안전하다.
+하지만 V3를 거부한 이유가 있다. Facade에 `@Transactional`을 붙이면 쓰기 트랜잭션 경계를 공유 모듈(`app-common`)이 쥐게 된다. 이 모듈은 Admin과 Service 양쪽에서 공유되는데, 트랜잭션 설정이 양쪽에서 동일하다는 보장이 없다. 쓰기 트랜잭션 경계를 각 Application 모듈에서 관리하는 게 안전하다.
 
 ### V4: Claude — "Controller TX를 조건부로 허용하자"
 
@@ -397,15 +399,15 @@ V2를 기반으로 하되, V5의 지적을 수용해서 최종안을 확정했�
 **Three Golden Rules:**
 
 > **1. 트랜잭션은 Application Service에서만 선언한다.**
-> Controller, Facade, DomainService에는 `@Transactional`을 붙이지 않는다. 유일한 예외는 QueryFacade의 `@Transactional(readOnly = true)`.
+> Controller, Facade, DomainService에는 `@Transactional`을 붙이지 않는다. 유일한 예외는 읽기 전용 Facade의 `@Transactional(readOnly = true)`.
 >
 > **2. Facade는 app-common에 둔다.**
 > 인프라 의존성이 있든 없든, Admin과 Service에서 공유되는 유스케이스 조율은 app-common이 담당한다.
 >
 > **3. Application Service는 진정한 가치가 있을 때만 유지한다.**
-> Facade를 단순 위임만 하는 Service는 제거를 검토한다. 하지만 트랜잭션 경계, 권한 검증, 입력 변환 등 부가 로직이 하나라도 있으면 유지한다.
+> 쓰기 경로의 Service는 트랜잭션을 선언하는 유일한 위치(Rule 1)이므로 단순 위임이어도 유지한다. 제거를 검토하는 대상은 읽기 전용 Facade를 그대로 위임만 하는 조회 Service뿐이다. 읽기 전용 Facade는 자체 `readOnly` 트랜잭션을 갖고 있어서, Controller가 직접 호출해도 트랜잭션 경계가 사라지지 않는다. 권한 검증, 입력 변환 같은 부가 로직이 하나라도 있으면 조회 Service도 유지한다.
 
-Rule 3은 V3(Gemini)의 지적을 실용적으로 수용한 것이다. 가치가 있으면 유지하고, 순수 위임만이면 제거를 검토한다.
+Rule 3은 V3(Gemini)의 지적을 실용적으로 수용한 것이다. 단순 위임 Service가 많다는 지적 자체는 맞았다. 쓰기 경로의 위임 boilerplate는 트랜잭션 경계를 모아두는 비용으로 받아들이고, 트랜잭션 경계를 잃지 않는 순수 조회 위임만 제거를 검토한다.
 
 ---
 
@@ -430,7 +432,7 @@ Voucher invalid = Voucher.builder()
 
 Builder는 모든 필드를 선택적으로 설정할 수 있다. 필수 필드를 빼먹어도 컴파일 에러가 나지 않는다. `state`에 매직 넘버를 넣어도 검증이 없다. 잘못된 상태의 객체가 만들어지는 것을 막을 수 없다.
 
-Lombok의 `@Builder`를 쓰면 상황이 더 나빠진다. 모든 필드에 대한 setter가 열리기 때문이다. 도메인 모델의 불변성이 깨진다.
+Lombok의 `@Builder`를 쓰면 상황이 더 나빠진다. setter가 생기는 건 아니지만, 빌더 자체가 정적 팩토리의 검증을 거치지 않는 생성 경로가 되기 때문이다. 도메인 모델의 불변식이 깨진다.
 
 ### 정적 팩토리 메서드의 장점
 
@@ -629,7 +631,7 @@ AI(Claude, Gemini) 간의 아키텍처 논쟁이 의외로 유용했다. 혼자 
 
 결국 세 가지로 정리된다.
 
-> 1. **완벽한 아키텍처보다 일관된 아키텍처가 중요하다.** 트랜잭션을 Application Service에서 관리하든 Facade에서 관리하든, 한 가지로 통일하는 것이 핵심이다. 절반은 Service에서, 절반은 Facade에서 관리하는 게 최악이다.
+> 1. **완벽한 아키텍처보다 일관된 아키텍처가 중요하다.** 쓰기 트랜잭션 경계는 한 곳(Application Service)으로 통일하는 것이 핵심이다. 쓰기 경계가 Service와 Facade에 반반 흩어지는 게 최악이다. 읽기 전용 Facade의 `readOnly`만 예외다.
 >
 > 2. **규칙은 단순해야 지켜진다.** "Controller에서 `@Transactional`은 readOnly이고, 단순 조회이고, Service를 거치지 않는 경우에만 허용"이라는 규칙은 너무 복잡하다. "Controller에서 `@Transactional` 금지"가 지켜지는 규칙이다.
 >

@@ -137,6 +137,8 @@ public class Order {
 
 "왜 생성자 대신 팩토리인가?" — 이름이 있어서 의도가 명확하다. `new Order(title, deadline, channel)`보다 `Order.create(title, deadline, channel)`이 의도를 잘 표현한다.
 
+다만 팩토리가 필수값 누락을 저절로 막아 주지는 않는다. `Order.create(title, null, channel)`도 컴파일되고 그대로 통과하며, `isExpired()`도 deadline이 null인 경우를 허용한다. 인자 순서 실수도 마찬가지다. 아래의 `createAdmin(String, String, String, String)`은 `@AllArgsConstructor`와 같은 위험을 안고 있다. 팩토리는 생성 경로에 이름을 붙이고 검증을 넣을 자리를 만들어 줄 뿐이고, 필수값 null 검증(`Objects.requireNonNull` 등)은 팩토리 안에 직접 넣어야 한다.
+
 ### 상황별 팩토리
 
 회원 엔티티는 생성 경로가 여러 가지일 수 있다.
@@ -199,11 +201,11 @@ public class Order {
 
     // ==================== State Transition ====================
     public void confirm(Long memberId) {
+        if (isExpired()) {  // 만료를 먼저 검사해야 ORDER_EXPIRED가 구분돼서 나간다
+            throw new DomainException(DomainErrorCode.ORDER_EXPIRED);
+        }
         if (!canBeConfirmed()) {
             throw new DomainException(DomainErrorCode.INVALID_ORDER_TRANSITION);
-        }
-        if (isExpired()) {
-            throw new DomainException(DomainErrorCode.ORDER_EXPIRED);
         }
         this.status = OrderStatus.CONFIRMED.getCode();
         this.memberId = memberId;
@@ -220,6 +222,12 @@ public class Order {
     }
 
     public void cancel() {
+        if (isExpired()) {
+            throw new DomainException(DomainErrorCode.ORDER_EXPIRED);
+        }
+        if (!getStatusEnum().canTransitionTo(OrderStatus.CANCELLED)) {
+            throw new DomainException(DomainErrorCode.INVALID_ORDER_TRANSITION);
+        }
         this.status = OrderStatus.CANCELLED.getCode();
     }
 
@@ -245,7 +253,7 @@ public class Order {
 ```java
 public class Order {
 
-    private Integer status = 0;  // DB에는 Integer로 저장
+    private Integer status;  // DB에는 Integer로 저장 (초기값은 create()에서 CREATED로 설정)
 
     // ==================== Enum Conversion ====================
     public OrderStatus getStatusEnum() {
@@ -273,6 +281,8 @@ public class Order {
 하지만 레거시 DB가 Integer로 상태를 저장하고 있었다. `status = 1`은 생성, `status = 2`는 확인, `status = 3`은 배송. 레거시 PHP 시스템이 아직 같은 DB를 읽고 있었다. Enum String으로 바꾸면 레거시 시스템이 깨진다.
 
 DB 마이그레이션(ALTER TABLE + UPDATE)으로 해결할 수 있지만, 전환 비용이 이점보다 컸다. 대신 `getStatusEnum()` 메서드로 코드 레벨에서는 Enum을 사용하되, DB에는 Integer를 저장하는 타협을 했다.
+
+JPA `AttributeConverter<OrderStatus, Integer>`라는 선택지도 있었다. DB 컬럼은 Integer 그대로 두고 필드 타입만 enum으로 바꾸는 방식이다. 지금 방식은 필드가 Integer라 엔티티 안에 `99` 같은 값이 들어올 여지가 남고, enum이 필요할 때마다 `getStatusEnum()`을 거쳐야 한다는 비용이 있다.
 
 ```java
 // 코드에서는 Enum으로 다룬다
@@ -328,7 +338,7 @@ public class Article {
 
 DB 마이그레이션(`UPDATE article SET view_count = 0 WHERE view_count IS NULL`)으로 해결할 수 있다. 하지만 데이터가 많고, 마이그레이션 중 서비스 영향이 있을 수 있다. 코드에서 null 방어를 하는 게 현실적이었다.
 
-`decreaseLikeCount()`에서 0 이하로 내려가지 않도록 방어하는 것도 같은 맥락이다. 레거시 데이터에 음수 좋아요 수가 있을 수 없지만, 동시성 이슈로 음수가 될 수 있다.
+`decreaseLikeCount()`에서 0 이하로 내려가지 않도록 방어하는 것도 같은 맥락이다. 다만 이건 음수 값을 막는 방어 장치일 뿐, 동시성 대응은 아니다. 두 요청이 같은 값을 읽고 각자 -1을 쓰면 하나가 사라지는 lost update는 clamp로 해결되지 않는다. 동시성까지 다루려면 `UPDATE article SET like_count = like_count - 1 WHERE id = ? AND like_count > 0` 같은 원자적 UPDATE나 락이 필요하다.
 
 ### 타협 4: Hibernate 종속 어노테이션
 

@@ -73,15 +73,15 @@ public function login()
 
 ## 2. 도메인별 모델 → 엔티티 매핑
 
-115개 PHP 모델을 6개 도메인 그룹으로 분류하고, 각 그룹별로 엔티티를 재설계했다. 결과를 요약하면 이렇다.
+115개 PHP 모델을 5개 도메인 그룹으로 분류하고, 각 그룹별로 엔티티를 재설계했다. 결과를 요약하면 이렇다.
 
 | 도메인 | PHP 모델 | Spring Boot 엔티티 | 변화율 |
 |--------|---------|-------------------|--------|
 | Member | 14 | 6 | -57% |
 | Voucher/Gene | 7 | 13 | +86% |
-| Post/Board | 16+ | 11 | -31% |
+| Post/Board | 16 | 11 | -31% |
 | Banner/SMS | 9 | 6 | -33% |
-| Config/Stat/기타 | 69+ | 8 | -88% |
+| Config/Stat/기타 | 69 | 8 | -88% |
 | **합계** | **115** | **44** | **-62%** |
 
 수치만 보면 줄어든 도메인이 대부분이지만, Voucher/Gene처럼 오히려 늘어난 곳이 있다. 줄인 게 아니라 **재설계한** 것이다. 재설계에서 반복된 패턴이 세 가지 있었다.
@@ -115,7 +115,7 @@ public void activate() {
 }
 ```
 
-이런 식으로 중복 테이블, 미사용 기능, EAV 패턴을 정리하면서 14개 모델이 6개 엔티티로 줄었다.
+이런 식으로 중복 테이블, 미사용 기능, 레거시 쪽의 EAV식 메타 테이블을 정리하면서(검사 결과용 `GeneResult` EAV와는 별개다) 14개 모델이 6개 엔티티로 줄었다.
 
 ### 불필요한 것 제거
 
@@ -148,9 +148,9 @@ public Voucher useVoucher(Long voucherId, Long memberId) {
 }
 ```
 
-`canBeUsed()`, `isExpired()`, `markAsUsed()` — 비즈니스 규칙이 엔티티와 DomainService 안에 있다. API 컨트롤러에서든 Admin 컨트롤러에서든 `voucherDomainService.useVoucher()`를 호출하면 같은 규칙이 적용된다.
+`canBeUsed()`, `isExpired()`, `markAsUsed()` — 비즈니스 규칙이 엔티티와 DomainService 안에 있다. API 쪽이든 Admin 쪽이든 (각자의 Application Service를 거쳐) `voucherDomainService.useVoucher()`를 호출하면 같은 규칙이 적용된다.
 
-여러 DomainService를 조합해야 하는 유스케이스에는 Facade를 둔다. 예를 들어 이용권 발급은 Voucher + Kit + Agreement를 조합하고, 검사 결과 조회는 Gene + GeneResult + Plan을 조합한다. DomainService가 단일 Aggregate의 규칙이라면, Facade는 여러 Aggregate를 조율하는 유스케이스 계층이다. Facade가 `app-common` 모듈에 위치하는 이유와 트랜잭션 경계에 대해서는 [Facade는 왜 Domain이 아닌 Application 레이어에 있는가](/posts/spring-boot-facade-transaction-architecture/)에서, Facade를 Command와 Query로 분리한 경량 CQRS 패턴은 [경량 CQRS](/posts/lightweight-cqrs-facade-separation/)에서 이어진다.
+Admin과 Service가 함께 쓰는, 여러 DomainService를 조합하는 유스케이스에는 Facade를 둔다. 예를 들어 이용권 발급은 Voucher + Kit + Agreement를 조합하고, 검사 결과 조회는 Gene + GeneResult + Plan을 조합한다. DomainService가 단일 Aggregate의 규칙이라면, Facade는 여러 Aggregate를 조율하는 유스케이스 계층이다. Facade가 `app-common` 모듈에 위치하는 이유와 트랜잭션 경계에 대해서는 [Facade는 왜 Domain이 아닌 Application 레이어에 있는가](/posts/spring-boot-facade-transaction-architecture/)에서, Facade를 Command와 Query로 분리한 경량 CQRS 패턴은 [경량 CQRS](/posts/lightweight-cqrs-facade-separation/)에서 이어진다.
 
 ---
 
@@ -160,7 +160,7 @@ public Voucher useVoucher(Long voucherId, Long memberId) {
 
 | 항목 | PHP CodeIgniter | Spring Boot |
 |------|----------------|-------------|
-| 아키텍처 | Controller → Model (2계층) | Controller → Service → Facade → DomainService → Repository (다계층) |
+| 아키텍처 | Controller → Model (2계층) | Controller → Application Service → (Facade) → DomainService → Repository (다계층, Facade는 Admin/Service가 공유하는 유스케이스에만) |
 | 모델/엔티티 | 115개 (테이블 1:1) | 44개 (Aggregate 기반) |
 | 서비스 계층 | 없음 | DomainService 40개 + Facade 14개 |
 | 비즈니스 로직 위치 | 컨트롤러 | 엔티티 + DomainService |
@@ -194,6 +194,6 @@ public Voucher useVoucher(Long voucherId, Long memberId) {
 **시리즈:**
 - [Part 1](/posts/php-codeigniter-spring-boot-migration-why/) — 왜 다시 만들었나
 - **Part 2 (이 글)** — 도메인 재설계
-- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 레거시 호환과 신규 API
+- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 컨트롤러 전환과 신규 API
 - [Part 4](/posts/spring-boot-infrastructure-auth-security/) — 인증, 보안, 인프라
 - [Part 5](/posts/migration-lessons-learned-retrospective/) — 교훈과 수치

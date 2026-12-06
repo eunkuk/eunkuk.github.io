@@ -10,6 +10,8 @@ description: "Facade에 넣을지 DomainService에 넣을지 매번 고민된다
 
 ---
 
+> 이 글의 코드 예시(주문·결제·쿠폰)는 이해하기 쉽도록 일반적인 커머스 도메인으로 바꿔 썼다. 실제 도메인은 이용권·키트·유전자 검사 결과다.
+
 ## 1. 상황
 
 > 이 글은 [Facade의 위치와 트랜잭션 경계](/posts/spring-boot-facade-transaction-architecture/), [경량 CQRS — Command/Query 분리](/posts/lightweight-cqrs-facade-separation/), [Application-level Join의 발견](/posts/application-level-join-facade-reusability/)의 연장이다. 이전 글에서 Facade를 **어디에** 두고, Command와 Query를 **어떻게** 분리하며, 쿼리 전략이 **어떻게 바뀌었는지**를 다뤘다면, 여기서는 로직을 DomainService에 둘지 Facade에 둘지 **경계를 어떻게 정했는지**를 기록한다.
@@ -20,7 +22,6 @@ description: "Facade에 넣을지 DomainService에 넣을지 매번 고민된다
 // 초기: DomainService가 repository wrapper 수준
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class OrderDomainService {
 
     private final OrderRepository orderRepository;
@@ -30,7 +31,6 @@ public class OrderDomainService {
             .orElseThrow(() -> new DomainException(DomainErrorCode.NOT_FOUND_ORDER));
     }
 
-    @Transactional
     public void save(Order order) {
         orderRepository.save(order);
     }
@@ -41,22 +41,21 @@ public class OrderDomainService {
 
 "이 검증 로직이 Facade에 있는 게 맞나?"
 
-같은 검증이 Admin Facade와 Service Facade에서 각각 구현되어 있었다. 쿠폰 만료 체크를 Facade마다 하고 있었다. DRY 원칙을 위반하고 있었고, 비즈니스 규칙이 Facade에 분산되어 있어서 "이 규칙이 어디에 정의되어 있지?"를 찾기 어려웠다.
+같은 검증이 여러 Facade에서 각각 구현되어 있었다. 쿠폰 만료 체크를 Facade마다 하고 있었다. DRY 원칙을 위반하고 있었고, 비즈니스 규칙이 Facade에 분산되어 있어서 "이 규칙이 어디에 정의되어 있지?"를 찾기 어려웠다.
 
 ---
 
 ## 2. DomainService의 역할
 
-판단 기준은 하나였다. **"이 로직이 Spring 없이도 의미가 있는가?"**
+판단 기준은 하나였다. 처음에는 **"이 로직이 Spring 없이도 의미가 있는가?"**라고 불렀지만, 정확히 말하면 **"Repository를 제외한 외부 인프라에 의존하는가?"**다.
 
-HTTP 요청, 캐시, 파일 업로드, 외부 API — 이런 것들이 없어도 그 자체로 비즈니스 의미가 있는 로직이면 DomainService에 둔다.
+HTTP 요청, 캐시, 보안(PasswordEncoder 등), 파일 업로드, 외부 API — 이런 것들이 없어도 그 자체로 비즈니스 의미가 있는 로직이면 DomainService에 둔다. Repository는 도메인의 영속성 추상이라 DomainService가 의존해도 된다.
 
 쿠폰 코드 형식 검증을 예로 들면 이렇다.
 
 ```java
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class CouponValidationDomainService {
 
     private static final Pattern CODE_PATTERN = Pattern.compile("^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$");
@@ -104,7 +103,7 @@ public class CouponValidationDomainService {
 }
 ```
 
-이 코드에서 Spring이 하는 일은 빈 등록과 트랜잭션 관리뿐이다. 핵심 로직 — 정규식 검증, 상태 확인, 만료 체크 — 은 프레임워크와 무관하다. 이런 로직이 DomainService의 영역이다.
+이 코드에서 Spring이 하는 일은 빈 등록과 트랜잭션 관리뿐이다. Repository에는 의존하지만 캐시·보안·외부 API는 모른다. 핵심 로직 — 정규식 검증, 상태 확인, 만료 체크 — 은 프레임워크와 무관하다. 이런 로직이 DomainService의 영역이다.
 
 DomainService에 적합한 로직의 패턴을 정리하면 이렇다.
 
@@ -126,13 +125,11 @@ Facade는 유스케이스 조율자다. 여러 DomainService를 조합하거나,
 ```java
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class ArticleReactionFacade {
 
     private final ArticleReactionDomainService articleReactionDomainService;
     private final ArticleBookmarkDomainService articleBookmarkDomainService;
 
-    @Transactional
     public long toggleLike(Long memberId, Long articleId, String ip) {
         return articleReactionDomainService.toggleLike(memberId, articleId, ip);
     }
@@ -141,12 +138,10 @@ public class ArticleReactionFacade {
         return articleReactionDomainService.isLikedBy(memberId, articleId);
     }
 
-    @Transactional
     public void bookmark(Long memberId, Long articleId) {
         articleBookmarkDomainService.bookmark(memberId, articleId);
     }
 
-    @Transactional
     public void unbookmark(Long memberId, Long articleId) {
         articleBookmarkDomainService.unbookmark(memberId, articleId);
     }
@@ -154,6 +149,8 @@ public class ArticleReactionFacade {
 ```
 
 45줄. 4개의 메서드가 전부 DomainService에 그대로 위임한다. 변환도, 조합도 없다. "이게 Facade가 필요한가?"라는 의문이 든다. 이 질문은 뒤에서 다시 다룬다.
+
+참고로 이 글의 예시에서 쓰기 Facade와 DomainService에는 `@Transactional`이 없다. 쓰기 트랜잭션은 이들을 호출하는 Application Service에서 선언하고, 읽기 전용 Facade에만 `@Transactional(readOnly = true)`를 붙인다([Facade 트랜잭션 글](/posts/spring-boot-facade-transaction-architecture/)의 규칙).
 
 ### Orchestrator Facade — 여러 DomainService 조합
 
@@ -230,7 +227,7 @@ Product, MemberGrade, Coupon, DiscountPolicy — 서로 다른 Aggregate의 데�
 
 ```java
 // Facade: 도메인 로직 + 인프라 side effect
-@Transactional
+// 트랜잭션은 이 메서드를 호출하는 Application Service에서 시작한다
 public void updateMember(Long memberId, MemberUpdateRequest request) {
     Member member = memberDomainService.getById(memberId);
     member.updateProfile(request.getEmail(), request.getNickname());
@@ -240,11 +237,11 @@ public void updateMember(Long memberId, MemberUpdateRequest request) {
         member.changePassword(encoded);
     }
 
-    authCacheService.evict(memberId);  // 캐시 무효화
+    authCacheService.evict(memberId);  // 캐시 무효화. 실제로는 커밋 이후에 실행되도록 등록하는 편이 안전하다 (아래 설명)
 }
 ```
 
-`member.updateProfile()`과 `member.changePassword()`는 엔티티의 도메인 메서드다. 하지만 `passwordEncoder`는 인프라 서비스이고, `evict()`는 캐시 무효화다. 이 조합은 Facade에서 해야 한다. DomainService가 PasswordEncoder를 알 필요가 없다.
+`member.updateProfile()`과 `member.changePassword()`는 엔티티의 도메인 메서드다. 하지만 `passwordEncoder`는 보안 인프라 컴포넌트이고(`encode()` 자체는 계산이지만 알고리즘과 설정은 Spring Security 쪽 관심사다), `evict()`는 캐시 무효화다. 다만 커밋 전에 evict하면 그 사이 다른 요청이 변경 전 데이터로 캐시를 다시 채울 수 있으므로, `TransactionSynchronization.afterCommit`이나 `@TransactionalEventListener(phase = AFTER_COMMIT)`로 커밋 이후에 실행되도록 등록하는 편이 안전하다. 이 조합은 Facade에서 해야 한다. DomainService가 PasswordEncoder를 알 필요가 없다.
 
 ### Case 3: 복잡한 쿼리 → DomainService에 두되 Repository에 위임
 
@@ -260,16 +257,14 @@ DomainService가 쿼리의 "무엇을"을 정의하고, Repository가 "어떻게
 ### 판단 플로차트
 
 ```
-로직이 중복되는가?
-  ├─ YES → 공통 계층으로 뽑아야 한다
-  │         ↓
-  │       순수 비즈니스 로직인가?
-  │         ├─ YES → DomainService
-  │         └─ NO  → Facade (app-common)
-  └─ NO  → 현재 위치 유지
+순수 비즈니스 규칙인가?
+  ├─ YES → DomainService (중복 여부와 상관없이)
+  └─ NO  → Admin/Service 양쪽이 공유하는 유스케이스인가?
+            ├─ YES → Facade (app-common)
+            └─ NO  → 해당 모듈의 Application Service
 ```
 
-"순수 비즈니스 로직인가?"의 판단 기준은 단순하다. **Spring 컨텍스트, HTTP, 캐시, 파일, 외부 API — 이런 것들이 없어도 동작하는가?** 그렇다면 DomainService, 아니라면 Facade.
+"순수 비즈니스 규칙인가?"의 판단 기준은 단순하다. **Repository를 제외하고 HTTP, 캐시, 보안, 파일, 외부 API — 이런 것들이 없어도 동작하는가?** 그렇다면 DomainService, 아니라면 Facade나 Application Service.
 
 ---
 
@@ -279,11 +274,11 @@ ArticleReactionFacade처럼 거의 1:1로 위임만 하는 Facade가 정당한�
 
 "단순 위임 Facade는 불필요한 계층이다. 제거해야 한다."
 
-일리 있는 지적이다. 단순 위임이면 Facade가 아무 가치를 더하지 않는다. Controller → Facade → DomainService 세 계층을 거치는데, 중간 계층이 `return domainService.doSomething(args);` 만 한다면 사라져도 된다.
+일리 있는 지적이다. 단순 위임이면 Facade가 아무 가치를 더하지 않는다. Application Service → Facade → DomainService를 거치는데, 중간 계층이 `return domainService.doSomething(args);` 만 한다면 사라져도 된다.
 
 하지만 반론도 있었다.
 
-**Admin과 Service 양쪽 진입점을 통일한다.** ArticleReactionFacade는 공용 모듈에 있다. Admin Controller와 Service Controller 양쪽에서 이 Facade를 사용한다. 지금은 단순 위임이지만, 나중에 한쪽에서 "좋아요 시 알림을 보내야 한다"는 요구가 생기면 Facade에 로직을 추가하면 된다. DomainService에는 순수 비즈니스 로직만 남기고.
+**Admin과 Service 양쪽 진입점을 통일한다.** ArticleReactionFacade는 공용 모듈에 있다. Admin과 Service 양쪽 모듈(의 Application Service)에서 이 Facade를 사용한다. 지금은 단순 위임이지만, 나중에 양쪽 공통으로 "좋아요 시 알림을 보내야 한다"는 요구가 생기면 Facade에 로직을 추가하면 된다. DomainService에는 순수 비즈니스 로직만 남기고. 다만 이 Facade는 양쪽이 공유하므로 여기에 넣은 로직은 양쪽 모두에 적용된다. 한쪽 전용 요구는 해당 모듈의 Application Service에 둔다.
 
 **판단 기준을 정했다.**
 
@@ -291,9 +286,9 @@ ArticleReactionFacade처럼 거의 1:1로 위임만 하는 Facade가 정당한�
 |------|------|
 | Admin과 Service 양쪽에서 사용 | Thin이어도 유지 |
 | 한쪽에서만 사용 + 인프라 로직 없음 | 제거 검토 |
-| 지금은 Thin이지만 인프라 로직 추가 예정 | 유지 |
+| 양쪽이 공유하고, 지금은 Thin이지만 공통 인프라 로직 추가 예정 | 유지 |
 
-ArticleReactionFacade는 양쪽에서 사용하니 유지했다. 나중에 알림이나 로깅 같은 인프라 로직이 들어올 때 Facade가 그 자리를 해준다.
+ArticleReactionFacade는 양쪽에서 사용하니 유지했다. 나중에 양쪽 공통의 알림이나 로깅 같은 인프라 로직이 들어올 때 Facade가 그 자리를 해준다.
 
 ---
 
@@ -339,7 +334,7 @@ Facade → DomainService → Repository
 
 DomainService와 Facade의 경계가 처음부터 명확했던 건 아니다. 초기에는 DomainService가 Repository wrapper였고, 비즈니스 로직이 Facade에 흩어져 있었다. 리팩토링하면서 점진적으로 경계가 잡혔다.
 
-> **1. "Spring 없이도 의미가 있는 로직"이면 DomainService, 아니면 Facade.** 정규식 검증, 상태 전이 확인, 만료 체크 — 이런 순수 비즈니스 로직은 프레임워크와 무관하게 동작해야 한다. 캐시 무효화, 비밀번호 인코딩, 파일 업로드 — 인프라가 필요한 조합은 Facade가 맡는다.
+> **1. Repository 외의 인프라 없이 성립하는 비즈니스 규칙이면 DomainService, 아니면 Facade(양쪽 공유면 Facade, 한쪽 전용이면 Application Service).** 정규식 검증, 상태 전이 확인, 만료 체크 — 이런 순수 비즈니스 로직은 프레임워크와 무관하게 동작해야 한다. 캐시 무효화, 비밀번호 인코딩, 파일 업로드 — 인프라가 필요한 조합은 Facade가 맡는다.
 
 > **2. Facade가 Repository를 직접 호출하면 경계가 무너진 신호다.** Facade → DomainService → Repository 흐름을 유지해야 한다. Facade가 Repository를 직접 호출하면 DomainService를 우회하는 통로가 생기고, 예외 처리 흐름도 깨진다.
 

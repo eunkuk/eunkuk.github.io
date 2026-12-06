@@ -55,7 +55,7 @@ app-infra    → 보안, Swagger, 에러 응답, 캐시 (인프라)
 app-admin    → 관리자 API (Controller)
 ```
 
-Gradle이 모듈 간 의존 방향을 강제한다. `app-domain`은 `app-infra`에 의존하지 않는다. 도메인 모듈에서 `HttpStatus`를 사용할 수 없다. 그래서 에러 코드가 두 벌이 되었다.
+Gradle이 모듈 간 의존 방향을 강제한다. `app-domain`은 spring-web에 의존하지 않는다. `HttpStatus`는 spring-web의 클래스라 도메인 모듈에서 사용할 수 없다. 그래서 에러 코드가 두 벌이 되었다.
 
 ### DomainErrorCode — 도메인 계층
 
@@ -147,12 +147,12 @@ public enum ErrorCode {
 
 | 범위 | 도메인 |
 |------|--------|
-| 6100~6109 | 주문 (Order) |
+| 6100~6109 | 이용권 (Voucher) |
 | 6110~6119 | 결제 (Payment) |
 | 6130~6139 | 회원 (Member) |
 | … | 도메인이 늘어나면 범위를 추가 |
 
-로그에서 `6102`가 보이면 "주문 도메인의 비즈니스 규칙 위반"이라는 걸 바로 알 수 있다. `3001`이면 "회원 Not Found"다. 번호 체계가 에러의 성격을 알려준다.
+로그에서 `6102`가 보이면 "이용권 도메인의 비즈니스 규칙 위반"이라는 걸 바로 알 수 있다. `3001`이면 "회원 Not Found"다. 번호 체계가 에러의 성격을 알려준다.
 
 ---
 
@@ -179,11 +179,11 @@ ApiResponse { "code": "6102", "message": "이미 만료된 이용권입니다." 
 ```java
 // Entity 또는 DomainService
 public void markAsUsed(Long memberId) {
+    if (isExpired()) {  // 만료를 먼저 검사해야 VOUCHER_EXPIRED가 구분돼서 나간다
+        throw new DomainException(DomainErrorCode.VOUCHER_EXPIRED);
+    }
     if (!canBeUsed()) {
         throw new DomainException(DomainErrorCode.INVALID_VOUCHER_TRANSITION);
-    }
-    if (isExpired()) {
-        throw new DomainException(DomainErrorCode.VOUCHER_EXPIRED);
     }
     this.state = VoucherState.USED.getCode();
     this.memberId = memberId;
@@ -208,13 +208,14 @@ public class DomainExceptionTranslator {
             log.warn("[DomainException] code={}, message='{}'",
                 ex.getErrorCode(), ex.getMessage());
             ErrorCode errorCode = DomainErrorCodeMapper.toErrorCode(ex.getErrorCode());
+            // 도메인 원래 메시지는 detail로만 보관한다 (로그용, 응답에는 쓰지 않는다)
             throw new ApiException(errorCode, ex.getMessage());
         }
     }
 }
 ```
 
-모든 Controller 메서드를 `@Around`로 감싸고 있다. DomainException이 발생하면 자동으로 ApiException으로 변환한다. Controller에 try-catch를 쓸 필요가 없다. DomainService도 try-catch 없이 깔끔하게 예외를 던지면 된다.
+모든 Controller 메서드를 `@Around`로 감싸고 있다. DomainException이 발생하면 자동으로 ApiException으로 변환한다. Controller에 try-catch를 쓸 필요가 없다. DomainService도 try-catch 없이 깔끔하게 예외를 던지면 된다. 이때 넘기는 도메인 메시지는 `ApiException`의 detail로만 보관하고, 응답 메시지는 매핑된 `ErrorCode`의 메시지를 쓴다.
 
 ### Step 3: 매핑 테이블
 
@@ -229,6 +230,8 @@ public class DomainErrorCodeMapper {
 
         // 보안을 위한 일반화 매핑
         Map.entry(DomainErrorCode.PASSWORD_MISMATCH, ErrorCode.LOGIN_FAILED),
+
+        // 계정 상태 안내 (일반화가 아니다 — 5장 참고)
         Map.entry(DomainErrorCode.MEMBER_INACTIVE, ErrorCode.ACCOUNT_DISABLED),
 
         // 내부 오류로 매핑
@@ -241,35 +244,36 @@ public class DomainErrorCodeMapper {
 }
 ```
 
-정적 Map으로 컴파일 시점에 만들어진다. 런타임 비용이 없다. 매핑이 없는 DomainErrorCode는 `UNKNOWN_ERROR`로 빠진다.
+정적 Map이라 클래스 로딩 시 한 번 생성되고, 조회 비용은 미미하다. 매핑이 없는 DomainErrorCode는 `UNKNOWN_ERROR`로 빠진다.
 
-switch문으로도 같은 일을 할 수 있다.
+switch 표현식으로도 같은 일을 할 수 있다.
 
 ```java
 public class DomainErrorCodeMapper {
 
     public static ErrorCode toErrorCode(DomainErrorCode domainErrorCode) {
         return switch (domainErrorCode) {
-            case NOT_FOUND_ORDER -> ErrorCode.NOT_FOUND_ORDER;
-            case ORDER_EXPIRED -> ErrorCode.ORDER_EXPIRED;
+            case NOT_FOUND_VOUCHER -> ErrorCode.NOT_FOUND_VOUCHER;
+            case VOUCHER_EXPIRED -> ErrorCode.VOUCHER_EXPIRED;
             case NOT_FOUND_MEMBER -> ErrorCode.NOT_FOUND_USER;
             case PASSWORD_MISMATCH -> ErrorCode.LOGIN_FAILED;
             case MEMBER_INACTIVE -> ErrorCode.ACCOUNT_DISABLED;
-            default -> ErrorCode.UNKNOWN_ERROR;
+            // ... 나머지 상수도 전부 나열한다
+            // default를 두지 않아야 상수가 빠졌을 때 컴파일 에러가 난다
         };
     }
 }
 ```
 
-두 방식의 차이는 크지 않다.
+두 방식의 차이는 이렇다.
 
 | 기준 | Map | switch |
 |------|-----|--------|
-| 매핑 누락 감지 | 런타임 (`getOrDefault`) | 컴파일 타임 (sealed + exhaustive switch) |
+| 매핑 누락 감지 | 런타임 (`getOrDefault`) | 컴파일 타임 (enum + default 없는 switch 표현식) |
 | 가독성 | 선언적, 한 눈에 전체 매핑 파악 | 절차적, 분기가 많으면 길어짐 |
 | 확장성 | entry 한 줄 추가 | case 한 줄 추가 |
 
-우리는 Map 방식을 선택했다. DomainErrorCode가 100개를 넘으면서 switch보다 선언적인 Map이 읽기 편했고, `Map.ofEntries()`의 불변 보장이 안전했다. 에러 코드가 적은 프로젝트라면 switch가 더 간결할 수 있다.
+우리는 Map 방식을 선택했다. DomainErrorCode가 100개를 넘으면서 switch보다 선언적인 Map이 읽기 편했고, `Map.ofEntries()`의 불변 보장이 안전했다. 에러 코드가 적은 프로젝트라면 switch가 더 간결할 수 있다. 대신 Map을 고르면서 컴파일 타임 누락 검출은 포기했다. 그 빈자리는 모든 `DomainErrorCode` 값이 `MAPPING`에 들어 있는지 검사하는 단위 테스트로 메울 수 있다.
 
 ### Step 4-5: GlobalExceptionHandler가 응답을 만든다
 
@@ -284,20 +288,21 @@ public class GlobalExceptionHandler {
         ErrorCode errorCode = ex.getErrorCode();
 
         if (isClientError(errorCode)) {
-            log.warn("[ApiException] code={}, message='{}', requestId={}",
-                errorCode.getCode(), ex.getMessage(), MDC.get("requestId"));
+            log.warn("[ApiException] code={}, detail='{}', requestId={}",
+                errorCode.getCode(), ex.getDetail(), MDC.get("requestId"));
         } else {
-            log.error("[ApiException] code={}, message='{}', requestId={}",
-                errorCode.getCode(), ex.getMessage(), MDC.get("requestId"));
+            log.error("[ApiException] code={}, detail='{}', requestId={}",
+                errorCode.getCode(), ex.getDetail(), MDC.get("requestId"));
         }
 
         if (shouldNotifyError(errorCode)) {
-            sendAlert(errorCode, ex.getMessage(), request);
+            sendAlert(errorCode, ex.getDetail(), request);
         }
 
+        // 응답에는 일반화된 ErrorCode의 메시지만 내보낸다
         return ResponseEntity
             .status(errorCode.getHttpStatus())
-            .body(ApiResponse.fail(errorCode.getCode(), ex.getMessage()));
+            .body(ApiResponse.fail(errorCode.getCode(), errorCode.getMessage()));
     }
 
     private boolean isClientError(ErrorCode errorCode) {
@@ -312,9 +317,11 @@ public class GlobalExceptionHandler {
 }
 ```
 
-번호 체계를 활용해서 로깅 레벨과 알림 여부를 결정한다. 1000~2999번대(클라이언트 실수)는 WARN으로 로깅하고 알림을 보내지 않는다. 3000번대 이상(서버가 대응해야 하는 에러)은 ERROR로 로깅하고 알림을 보낸다.
+번호 체계를 활용해서 로깅 레벨과 알림 여부를 결정한다. 1000~2999번대(클라이언트 실수)는 WARN으로 로깅하고 알림을 보내지 않는다. 3000번대 이상(서버가 대응해야 하는 에러)은 ERROR로 로깅하고 알림을 보낸다. 도메인 원래 메시지(detail)는 로그와 알림에만 남기고, 응답 body의 메시지는 `errorCode.getMessage()`로 채운다.
 
-최종 응답은 이렇다.
+한계도 있다. 이 기준이면 3000번대(404)와 6000번대(비즈니스 규칙 위반, 4xx)도 ERROR + 알림이 된다. 클라이언트 요청 때문에 흔히 생기는 에러까지 알림이 가니 알림 피로로 이어질 수 있고, `HttpStatus`가 5xx인 경우만 알리는 식의 기준이 대안이다.
+
+최종 응답은 이렇다. 메시지는 도메인의 "이용권이 만료되었습니다."가 아니라 `ErrorCode.VOUCHER_EXPIRED`의 메시지다.
 
 ```json
 {
@@ -336,10 +343,12 @@ public class GlobalExceptionHandler {
 ```java
 // 도메인: 정확한 원인
 Map.entry(DomainErrorCode.PASSWORD_MISMATCH, ErrorCode.LOGIN_FAILED),
-Map.entry(DomainErrorCode.MEMBER_INACTIVE, ErrorCode.ACCOUNT_DISABLED),
+Map.entry(DomainErrorCode.MEMBER_INACTIVE, ErrorCode.ACCOUNT_DISABLED),  // 이건 일반화가 아니다 — 아래 설명
 ```
 
-내부 로그에는 `PASSWORD_MISMATCH`가 기록되니 디버깅에 문제없다. 외부 응답만 일반화한다.
+응답 메시지는 매핑된 `ErrorCode`에서 오기 때문에, 로그인 흐름에서는 "비밀번호가 일치하지 않습니다." 같은 도메인 메시지가 밖으로 나가지 않는다. 내부 로그에는 `PASSWORD_MISMATCH`와 원래 메시지가 기록되니 디버깅에 문제없다. 외부 응답만 일반화한다.
+
+다만 `MEMBER_INACTIVE → ACCOUNT_DISABLED`는 일반화가 아니다. "비활성화된 계정입니다"라는 응답은 그 계정이 존재한다는 걸 드러낸다. 로그인 흐름에서 계정 존재 여부까지 숨기려면 이 경우도 `LOGIN_FAILED`로 묶어야 한다. 지금 매핑은 사용자 안내를 우선한 선택이다.
 
 ### 매핑 누락 대응
 
@@ -357,7 +366,7 @@ public static ErrorCode toErrorCode(DomainErrorCode domainErrorCode) {
 
 ### 왜 AOP인가
 
-DomainExceptionTranslator가 없으면 어떻게 되는가? Controller마다 try-catch를 써야 한다.
+DomainExceptionTranslator가 없으면 어떻게 되는가? 변환을 Controller에서 직접 한다면 Controller마다 try-catch를 써야 한다.
 
 ```java
 // AOP 없이: 모든 Controller에 try-catch
@@ -373,7 +382,11 @@ public ApiResponse<Void> useVoucher(@PathVariable Long id) {
 }
 ```
 
-Controller가 10개, 메서드가 50개면 try-catch가 50번 반복된다. AOP로 한 번만 정의하면 모든 Controller에 자동 적용된다. DomainService는 try-catch 없이 예외를 던지고, Controller는 try-catch 없이 Facade를 호출한다.
+Controller가 10개, 메서드가 50개면 try-catch가 50번 반복된다. AOP로 한 번만 정의하면 모든 Controller에 자동 적용된다. DomainService는 try-catch 없이 예외를 던지고, Controller는 try-catch 없이 Application Service를 호출한다.
+
+공정하게 말하면 대안이 try-catch만 있는 건 아니다. `GlobalExceptionHandler`에 `@ExceptionHandler(DomainException.class)`를 하나 두고 거기서 `DomainErrorCodeMapper`를 호출해도 같은 변환이 된다. 둘 다 가능하고, 여기서 AOP는 변환을 별도 단계로 떼어 내 `GlobalExceptionHandler`가 `ApiException`만 다루게 하는 역할이다. 결정적 우열이라기보다 변환 책임을 어디에 둘지의 선택이다.
+
+한계도 있다. pointcut이 `*Controller`에만 걸려 있어서, Filter나 Interceptor에서 던진 DomainException은 변환되지 않는다.
 
 ---
 
@@ -383,9 +396,9 @@ Controller가 10개, 메서드가 50개면 try-catch가 50번 반복된다. AOP�
 
 > **1. 에러 코드 분리는 계층 독립성을 지키기 위한 필수 비용이다.** DomainErrorCode와 ErrorCode를 하나로 합치면 도메인 모듈이 Spring Web에 의존해야 한다. 도메인의 순수성을 지키려면 에러 코드도 분리해야 한다. 번거롭지만 필수적인 비용이다.
 
-> **2. 번호 체계에 의미를 담으면 로그만 보고도 에러의 성격을 파악할 수 있다.** `6102`를 보면 "6000번대 = 비즈니스 규칙 위반, 61xx = 이용권 도메인"이라는 걸 바로 안다. 번호가 무작위면 매번 코드를 찾아봐야 한다. 로깅 레벨과 알림 여부도 번호 범위로 자동 결정된다.
+> **2. 번호 체계에 의미를 담으면 로그만 보고도 에러의 성격을 파악할 수 있다.** `6102`를 보면 "6000번대 = 비즈니스 규칙 위반, 610x = 이용권 도메인"이라는 걸 바로 안다. 번호가 무작위면 매번 코드를 찾아봐야 한다. 로깅 레벨과 알림 여부도 번호 범위로 자동 결정된다.
 
-> **3. AOP 변환으로 도메인 코드의 순수성을 지킬 수 있다.** DomainService에 try-catch가 없다. Controller에도 try-catch가 없다. 예외 변환은 AOP가 자동으로 해준다. 비즈니스 로직을 작성하는 코드와 에러를 변환하는 코드가 분리되어 있어서, 각각을 독립적으로 수정할 수 있다.
+> **3. AOP 변환으로 도메인 코드의 순수성을 지킬 수 있다.** DomainService에 try-catch가 없다. Controller에도 try-catch가 없다. 예외 변환은 AOP가 한 곳에서 해준다(`@ExceptionHandler`로 모아도 된다). 비즈니스 로직을 작성하는 코드와 에러를 변환하는 코드가 분리되어 있어서, 각각을 독립적으로 수정할 수 있다.
 
 ---
 

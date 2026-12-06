@@ -1,12 +1,12 @@
 ---
-title: "레거시 혼합 환경에서 테스트 전략 다시 세우기 — ArchUnit, E2E, H2 전환기"
+title: "레거시 혼합 환경에서 테스트 전략 다시 세우기 — ArchUnit, E2E, H2 테스트 환경 정비"
 date: 2026-03-08 22:00:00 +0900
 categories: [Testing]
 tags: [spring-boot, testing, tdd, archunit, e2e-test, mybatis, h2, legacy, retrospective]
-description: "MyBatis + JPA 혼합 환경에서 H2 테스트, 계층 위반, MockMvc 한계를 겪은 뒤 정착한 테스트 전략을 정리한다."
+description: "MyBatis + JPA 혼합 환경에서 H2 테스트, 계층 위반, @WebMvcTest의 한계를 겪은 뒤 정착한 테스트 전략을 정리한다."
 ---
 
-> MyBatis + JPA 혼합 환경에서 H2 테스트가 깨지고, Controller가 계층을 우회하고, MockMvc 테스트는 실제 버그를 충분히 잡지 못했다. 그 경험 이후 정착한 테스트 전략을 기록한다.
+> MyBatis + JPA 혼합 환경에서 H2 테스트가 깨지고, Controller가 계층을 우회하고, `@WebMvcTest` 테스트는 실제 버그를 충분히 잡지 못했다. 그 경험 이후 정착한 테스트 전략을 기록한다.
 
 ---
 
@@ -30,11 +30,13 @@ Controller → Application Service → Domain Service → Repository
                                    비즈니스 로직
 ```
 
+(여러 도메인을 조합하는 경우에는 Application Service와 Domain Service 사이에 Facade가 들어간다. 이 글에서는 테스트 대상 경계를 단순하게 보여주려고 생략했다.)
+
 레거시 시스템(PHP)에서 마이그레이션 중이라 JPA 엔티티와 MyBatis로 조회하는 레거시 테이블이 공존했다. 테스트 환경은 H2 인메모리 DB.
 
 처음에는 "테스트 작성하면 되지 뭐가 어렵겠어"라고 생각했다. 실제로는 세 가지 문제가 동시에 터졌다.
 
-1. **H2에서 MyBatis 쿼리가 전부 실패** — 레거시 테이블이 없으니까
+1. **H2에서 MyBatis 쿼리가 전부 실패** — 매퍼 설정이 빠졌고, 레거시 테이블도 없으니까
 2. **계층 위반을 아무도 모르게 저지름** — Controller에서 DomainService 직접 호출
 3. **`@WebMvcTest` 테스트가 아무것도 못 잡음** — Mock으로 다 가려버리니까
 
@@ -46,8 +48,11 @@ Controller → Application Service → Domain Service → Repository
 
 ```java
 @SpringBootTest
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 class DashboardE2ETest {
+
+    @Autowired private MockMvc mockMvc;
 
     @Test
     void 대시보드_조회() throws Exception {
@@ -67,9 +72,7 @@ org.apache.ibatis.binding.BindingException:
 
 ### 원인
 
-JPA의 `ddl-auto: create`는 `@Entity`가 붙은 테이블만 생성한다. MyBatis가 쿼리하는 레거시 테이블(`cb_post`, `cb_comment` 등)은 JPA가 모르는 테이블이다. H2에 존재하지 않으니 당연히 실패한다.
-
-거기에 하나 더. `application-test.yml`에 MyBatis 매퍼 경로 설정이 빠져 있었다.
+로그의 `BindingException: Invalid bound statement`는 MyBatis가 매퍼 XML을 로딩하지 못했을 때 나는 에러다. `application-test.yml`에 MyBatis 매퍼 경로 설정이 빠져 있었다.
 
 ```yaml
 # application-local.yml에는 있는데
@@ -82,6 +85,8 @@ mybatis:
 ```
 
 이건 추적 비용이 큰 유형의 버그다. 로컬에서는 잘 되고, 테스트에서만 터진다. 원인은 설정 파일 누락.
+
+거기에 하나 더. 매퍼를 로딩해도 쿼리는 여전히 실패한다. JPA의 `ddl-auto: create`는 `@Entity`가 붙은 테이블만 생성한다. MyBatis가 쿼리하는 레거시 테이블(`cb_post`, `cb_comment` 등)은 JPA가 모르는 테이블이다. H2에 존재하지 않으니 이번에는 `Table "CB_POST" not found` 계열 에러로 실패한다.
 
 ### 해결
 
@@ -134,7 +139,7 @@ class DashboardE2ETest {
 
 > **프로파일별 설정 파일은 "빠진 것"이 문제다.** 있는 것은 눈에 보이지만, 없는 것은 에러 메시지를 역추적해야 찾을 수 있다.
 
-레거시 마이그레이션 중인 프로젝트라면 테스트 프로파일 설정을 운영 프로파일과 diff 해보는 습관이 필요하다.
+레거시 마이그레이션 중인 프로젝트라면 테스트 프로파일 설정을 local 프로파일과 diff 해보는 습관이 필요하다.
 
 ```bash
 diff application-local.yml application-test.yml
@@ -325,7 +330,7 @@ class OrderControllerTest {
 }
 ```
 
-이 테스트는 **항상 성공한다.** Service를 Mock으로 대체했으니까. 실제 Service가 어떤 에러를 던지든, DB 쿼리가 실패하든, Mock이 다 가려버린다.
+이 테스트는 Controller 매핑만 맞으면 **거의 항상 성공한다.** Service를 Mock으로 대체했으니까. 실제 Service가 어떤 에러를 던지든, DB 쿼리가 실패하든, Mock이 다 가려버린다.
 
 이러면 뭘 테스트하는 건가? Controller의 `@GetMapping` 경로가 맞는지? `jsonPath`가 맞는지? 그 정도다. **비즈니스 로직은 전혀 검증하지 못한다.**
 
@@ -333,13 +338,15 @@ class OrderControllerTest {
 
 ```java
 // Security 설정이 실제와 다르다
-@WebMvcTest  // Security 자동 설정이 부분적으로만 로딩됨
+@WebMvcTest  // SecurityFilterChain을 정의한 설정 클래스는 따로 @Import하지 않으면 빠진다
 
 // Filter chain이 실제와 다르다
-// JWT 인증 필터, 권한 체크 — 다 빠져있다
+// JWT 인증 필터가 의존하는 빈(토큰 검증 등)은 슬라이스에 없다
+// → Mock으로 채우거나 필터를 끄게 되고, 실제와 다른 체인으로 테스트한다
 
-// 실제 에러 핸들링이 동작하지 않는다
-// GlobalExceptionHandler가 로딩되지 않을 수 있다
+// 실제 에러 흐름을 타지 않는다
+// GlobalExceptionHandler(@ControllerAdvice)는 로딩되지만,
+// Service가 Mock이라 실제 예외가 만들어지는 경로는 검증되지 않는다
 ```
 
 결국 `@WebMvcTest`로 테스트한 건 **가짜 환경에서의 가짜 성공**이었다.
@@ -359,20 +366,22 @@ class OrderControllerE2ETest {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private MemberRepository memberRepository;
     @Autowired private OrderRepository orderRepository;
+    @Autowired private PasswordEncoder passwordEncoder;
 
     private String accessToken;
 
     @BeforeEach
     void setUp() throws Exception {
         // 실제 회원 생성
-        Member member = Member.create("testuser", "test@test.com", ...);
+        Member member = Member.create("test@test.com", "testuser",
+                passwordEncoder.encode("password123"));
         memberRepository.save(member);
 
         // 실제 로그인해서 토큰 발급
         String loginResponse = mockMvc.perform(post("/api/v0/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"userId": "testuser", "password": "password123"}
+                    {"email": "test@test.com", "password": "password123"}
                 """))
             .andReturn().getResponse().getContentAsString();
 
@@ -383,7 +392,7 @@ class OrderControllerE2ETest {
     @Test
     void 주문_조회_성공() throws Exception {
         // 실제 데이터 생성
-        Order order = Order.create(1L, "상품A", 10000);
+        Order order = Order.create("상품A", LocalDateTime.now().plusDays(7), 1);
         orderRepository.save(order);
 
         // 실제 인증 토큰으로 요청
@@ -452,6 +461,7 @@ E2E 테스트가 느리다는 단점은 있다. `@SpringBootTest`는 전체 컨�
 **Domain Service 테스트** — 비즈니스 로직 검증. 이게 핵심이다.
 
 ```java
+@ExtendWith(MockitoExtension.class)
 class OrderDomainServiceTest {
 
     @Mock private OrderRepository orderRepository;
@@ -459,22 +469,22 @@ class OrderDomainServiceTest {
 
     @Test
     void 만료된_주문은_취소할_수_없다() {
-        Order expiredOrder = createOrder(OrderStatus.EXPIRED);
+        Order expiredOrder = Order.create("상품A", LocalDateTime.now().minusDays(1), 1); // 마감일 지남
         when(orderRepository.findById(1L)).thenReturn(Optional.of(expiredOrder));
 
         assertThatThrownBy(() -> orderDomainService.cancel(1L))
             .isInstanceOf(DomainException.class)
-            .hasFieldOrPropertyWithValue("errorCode", DomainErrorCode.ORDER_ALREADY_EXPIRED);
+            .hasFieldOrPropertyWithValue("errorCode", DomainErrorCode.ORDER_EXPIRED);
     }
 
     @Test
     void 정상_주문_취소_성공() {
-        Order activeOrder = createOrder(OrderStatus.ACTIVE);
-        when(orderRepository.findById(1L)).thenReturn(Optional.of(activeOrder));
+        Order order = Order.create("상품A", LocalDateTime.now().plusDays(7), 1);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(order));
 
         orderDomainService.cancel(1L);
 
-        assertThat(activeOrder.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(order.getStatusEnum()).isEqualTo(OrderStatus.CANCELLED);
     }
 }
 ```
@@ -482,6 +492,7 @@ class OrderDomainServiceTest {
 **Application Service 테스트** — 조합 로직과 DTO 변환 검증.
 
 ```java
+@ExtendWith(MockitoExtension.class)
 class OrderAppServiceTest {
 
     @Mock private OrderDomainService orderDomainService;
@@ -490,7 +501,7 @@ class OrderAppServiceTest {
 
     @Test
     void 주문_취소시_알림_발송() {
-        Order order = createOrder(OrderStatus.ACTIVE);
+        Order order = Order.create("상품A", LocalDateTime.now().plusDays(7), 1);
         when(orderDomainService.getById(1L)).thenReturn(order);
 
         orderAppService.cancelOrder(1L);
@@ -508,7 +519,7 @@ class OrderAppServiceTest {
 ### 금지한 것
 
 ```
-금지: @WebMvcTest + @MockBean 조합
+금지: @WebMvcTest + @MockitoBean 조합
 이유: 가짜 환경에서 가짜 성공을 만들어냄
 대안: E2E 테스트로 전체 흐름 검증
 ```
@@ -519,16 +530,16 @@ class OrderAppServiceTest {
 
 처음에는 테스트를 "CI 통과용"으로 생각했다. 빨간불 안 뜨면 되는 거 아닌가. 그래서 `@WebMvcTest`로 Mock 떡칠해서 전부 녹색으로 만들었다. 테스트 커버리지도 올라갔다. 뿌듯했다.
 
-그런데 실제 배포하면 터졌다. 테스트에서는 잡지 못한 버그들. Security 필터가 빠져서 인증 안 타는 것, MyBatis 매퍼가 로딩 안 되는 것, 계층 위반으로 중복 로직이 생기는 것.
+그런데 실제 배포하면 터졌다. 테스트에서는 잡지 못한 버그들. Security 필터가 빠져서 인증 안 타는 것, 계층 위반으로 중복 로직이 생기는 것. 반대로 테스트 환경 자체가 틀린 경우도 있었다. MyBatis 매퍼가 로딩 안 되는 건 local 프로파일에는 없고 test 프로파일에만 있던 문제였다.
 
-테스트가 "진짜 동작을 검증"하려면 가짜를 최소화해야 했다. Mock은 DomainService 단위 테스트에서만 쓰고, 나머지는 실제 환경에 가깝게 돌려야 했다. 느리더라도.
+테스트가 "진짜 동작을 검증"하려면 가짜를 최소화해야 했다. Mock은 단위 테스트에서 바로 아래 계층을 끊을 때(DomainService 테스트의 Repository, App Service 테스트의 DomainService)만 쓰고, Controller부터 DB까지의 흐름은 실제 환경에 가깝게 돌려야 했다. 느리더라도.
 
 정리하면:
 
 | 삽질 | 해결 |
 |------|------|
 | H2에서 MyBatis 테이블 없음 | `@Sql`로 레거시 스키마 주입 |
-| 테스트 프로파일 설정 누락 | 운영 프로파일과 diff |
+| 테스트 프로파일 설정 누락 | local 프로파일과 diff |
 | Controller 계층 위반 | ArchUnit으로 자동 검증 |
 | `@WebMvcTest` 가짜 성공 | E2E 테스트로 전환 |
 

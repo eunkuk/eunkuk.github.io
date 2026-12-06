@@ -33,10 +33,10 @@ public class MemberFacade {
 
 `updatePassword()`와 `searchMembers()`가 같은 클래스에 있다. 읽기와 쓰기의 트랜잭션 특성이 다른데 한 곳에 공존하면 문제가 생긴다.
 
-- `updatePassword()`에는 `@Transactional`이 필요하다 — dirty checking, 커밋, 롤백.
+- `updatePassword()`는 Application Service가 연 쓰기 트랜잭션 안에서 돌아야 한다 — dirty checking, 커밋, 롤백.
 - `searchMembers()`에는 `@Transactional(readOnly = true)`가 적합하다 — 스냅샷 비교 생략, read replica 라우팅.
 
-클래스 레벨에서 `@Transactional`을 선언하면 조회 메서드까지 쓰기 트랜잭션으로 동작한다. `readOnly = true`를 클래스 레벨에 선언하면 변경 메서드에서 일일이 오버라이드해야 한다. 어느 쪽이든 실수 여지가 생긴다.
+한 클래스에 섞여 있으면 이 트랜잭션 특성을 클래스 단위로 드러낼 수 없다. `readOnly = true`를 클래스 레벨에 선언하면 변경 메서드에서 일일이 오버라이드해야 하고, 선언하지 않으면 조회 메서드마다 따로 붙여야 한다. 어느 쪽이든 실수 여지가 생긴다.
 
 ---
 
@@ -99,7 +99,7 @@ CQRS는 all-or-nothing이 아니다. 스펙트럼이다.
 | Command | `{Domain}Facade` | 생성, 수정, 삭제 + side effect |
 | Query | `{Domain}QueryFacade` | 조회, 검색, 통계 |
 
-Command Facade는 기본 이름을 가진다. Query Facade에 `Query` 접미사를 붙인다. 이름만 보고 이 클래스가 데이터를 변경하는지, 읽기만 하는지 알 수 있다.
+Command Facade는 기본 이름을 가진다. Query Facade에 `Query` 접미사를 붙인다. 이름만 보고 이 클래스가 데이터를 변경하는지, 읽기만 하는지 알 수 있다. 예외가 하나 있다. 여러 도메인을 조합하는 읽기 전용 Cross-Domain Facade는 `Query` 접미사 없이 조합 결과의 이름을 따른다(5장). 이 경우 읽기 전용이라는 건 이름 대신 클래스 레벨 `@Transactional(readOnly = true)`가 알려준다.
 
 ### 분리 전 vs 분리 후
 
@@ -168,7 +168,7 @@ public class MemberQueryFacade {
 
 차이가 보이는가.
 
-- `MemberFacade`는 `PasswordEncoder`, `MemberAuthSnapshotService` 같은 인프라 의존성이 있다. 데이터를 변경하고 side effect를 발생시킨다.
+- `MemberFacade`는 `PasswordEncoder`, `MemberAuthSnapshotService` 같은 인프라 의존성이 있다. 데이터를 변경하고 side effect를 발생시킨다. 예시는 단순화했다. 실제 캐시 키는 userId이고 evict는 커밋 이후에 실행한다.
 - `MemberQueryFacade`는 DomainService만 의존한다. 데이터를 읽기만 하고, 클래스 레벨에 `@Transactional(readOnly = true)`를 선언한다.
 
 ### 분리 대상 판단 기준
@@ -194,9 +194,11 @@ QueryFacade에 `@Transactional(readOnly = true)`를 클래스 레벨에 선언�
 @RequiredArgsConstructor
 @Transactional(readOnly = true)  // 클래스 레벨 선언
 public class MemberQueryFacade {
-    // 이 클래스의 모든 메서드는 readOnly 트랜잭션으로 동작한다
+    // 단독으로 호출되면 이 클래스의 모든 메서드는 readOnly 트랜잭션으로 동작한다
 }
 ```
+
+한 가지 전제가 있다. 이 프로젝트에서 트랜잭션은 Application Service에서 시작한다([Facade 트랜잭션 글](/posts/spring-boot-facade-transaction-architecture/) 참고). 기본 전파 속성이 `REQUIRED`라서, 바깥 Application Service가 쓰기 트랜잭션을 열어둔 상태에서 QueryFacade를 부르면 Facade의 `readOnly = true`는 무시되고 바깥 트랜잭션에 합류한다. 아래 1·2번 이점은 **바깥 Application Service의 조회 메서드도 `readOnly = true`일 때, 또는 QueryFacade가 단독으로 호출될 때** 성립한다. 그래서 조회 전용 Application Service 메서드에도 `readOnly = true`를 함께 맞춰 둔다.
 
 ### 1. Hibernate dirty checking 비활성화
 
@@ -215,13 +217,13 @@ readOnly = true  → Read Replica (SELECT 전용)
 readOnly = false → Primary (INSERT, UPDATE, DELETE)
 ```
 
-현재 프로젝트에서 레플리케이션을 쓰고 있지는 않다. 하지만 QueryFacade에 `readOnly = true`를 선언해두면, 나중에 레플리케이션을 도입할 때 코드 변경 없이 라우팅이 가능하다.
+현재 프로젝트에서 레플리케이션을 쓰고 있지는 않다. 하지만 QueryFacade에 `readOnly = true`를 선언해두면, 나중에 레플리케이션을 도입할 때 비즈니스 코드는 건드리지 않고 DataSource 설정만으로 라우팅할 수 있다. 단, `AbstractRoutingDataSource`만으로는 readOnly 플래그가 정해지기 전에 커넥션을 먼저 얻어 버리므로 `LazyConnectionDataSourceProxy`로 감싸는 설정이 함께 필요하다.
 
 ### 3. 의도 명시
 
 가장 중요한 이점이다.
 
-`@Transactional(readOnly = true)`가 클래스 레벨에 있으면, 이 클래스를 여는 누구든(미래의 나 포함) **"이 클래스는 데이터를 변경하지 않는다"**는 것을 즉시 안다. 여기에 `update()` 메서드를 추가하려는 유혹이 생기면 클래스 이름(`QueryFacade`)과 어노테이션이 경고를 준다.
+`@Transactional(readOnly = true)`가 클래스 레벨에 있으면, 이 클래스를 여는 누구든(미래의 나 포함) **"이 클래스는 데이터를 변경하지 않는다"**는 것을 즉시 안다. 여기에 `update()` 메서드를 추가하려는 유혹이 생기면 클래스 이름(`QueryFacade`)과 어노테이션이 경고를 준다. 이름에 `Query`가 없는 Cross-Domain Facade(5장)에서는 어노테이션이 그 역할을 맡는다.
 
 코드가 의도를 선언하는 것. 1인 개발에서 이것이 곧 자기 문서화다.
 
@@ -249,7 +251,7 @@ public class GenePlanFacade {
     public GeneResultResponse getGeneByVoucherId(Long voucherId) {
         VoucherKit kit = voucherKitDomainService.getLatestKit(voucherId);
         Gene gene = geneDomainService.getByBarcode(kit.getBarcode());
-        Map<String, String> wgrsScores = geneResultDomainService.getResultMap(gene.getId());
+        Map<String, String> wgrsScores = geneResultDomainService.getResultsAsMap(gene.getId());
         List<Plan> plans = voucherPlanDomainService.getPlansByVoucherId(voucherId);
         return GeneResultResponse.of(gene, wgrsScores, plans);
     }
@@ -279,10 +281,11 @@ Voucher → VoucherKit(barcode) → Gene → GeneResult(W-GRS 점수)
 ### 네이밍 규칙: Cross-Domain Facade
 
 ```
-{Domain1}{Domain2}Facade  — 이름부터 cross-domain임을 명시
+{조합 결과(화면/응답) 이름}Facade  — 읽기 전용이면 Query 접미사 생략
+  예: {Domain1}{Domain2}Facade, {Domain}DetailFacade
 ```
 
-`GenePlanFacade`는 Gene과 Plan(Voucher를 통한) 도메인을 조합한다. 이름만 보고 단일 도메인이 아닌 cross-domain 조합임을 알 수 있다. `OrderDetailFacade`도 마찬가지다 — Order, Payment, Product, Shipping을 조합한다.
+읽기 전용 Cross-Domain Facade는 단일 도메인의 `{Domain}QueryFacade` 규칙 대신, 조합해서 만들어내는 결과(화면이나 응답)의 이름을 따른다. 조합하는 도메인이 두 개면 `GenePlanFacade`처럼 도메인 이름을 이어 붙이고 — Gene과 Plan(Voucher를 통한) 도메인을 조합한다 — 도메인이 많아 이어 붙이기 어려우면 `OrderDetailFacade`처럼 결과 화면 이름을 쓴다. `OrderDetailFacade`는 Order, Payment, Product, Shipping 네 도메인을 조합해 "주문 상세"를 만든다.
 
 ### Application Service에서 조합하는 패턴과의 차이
 
@@ -355,7 +358,7 @@ CQRS는 all-or-nothing이 아니다.
 
 Facade 레벨 분리는 스펙트럼에서 가장 적은 비용으로 핵심 이점을 가져가는 방법이다.
 
-> 1. **트랜잭션 최적화** — QueryFacade에 `readOnly = true` 클래스 레벨 선언. dirty checking 비활성화, 미래의 read replica 라우팅 준비.
+> 1. **트랜잭션 최적화** — QueryFacade에 `readOnly = true` 클래스 레벨 선언. dirty checking 비활성화, 미래의 read replica 라우팅 준비(바깥 트랜잭션도 readOnly이거나 단독 호출일 때).
 > 2. **의도 명시** — 클래스 이름과 어노테이션이 "이 코드가 데이터를 변경하는가, 읽기만 하는가"를 선언한다.
 > 3. **책임 분리** — Command Facade는 인프라 의존성(캐시, 보안)을 가진다. Query Facade는 DomainService만 의존한다. 의존성 구조 자체가 다르다.
 

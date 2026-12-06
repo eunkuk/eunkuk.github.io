@@ -18,7 +18,7 @@ description: "Repository 쿼리를 어떤 방식으로 구현할 것인가. Meth
 
 문제는 쿼리가 복잡해지면서 생겼다. 조건이 3~4개 붙으면 메서드명이 `findByCategoryIdAndIsActiveOrderBySortOrderAscItemIdAsc` 수준으로 길어졌다. 읽기 어렵고, 오타가 나기 쉬웠다.
 
-그래서 QueryDSL을 도입했다. 그런데 이번에는 반대 문제가 생겼다. `findByEmail()` 같은 단순한 쿼리까지 QueryDSL로 작성하고 있었다. `queryFactory.selectFrom(member).where(member.email.eq(email)).fetchFirst()` — 한 줄이면 될 것을 5줄로 쓰고 있었다.
+그래서 @Query로 옮기기 시작했고, 검색 화면처럼 조건이 동적으로 바뀌는 쿼리가 생기면서 QueryDSL을 도입했다. 그런데 이번에는 반대 문제가 생겼다. `findByEmail()` 같은 단순한 쿼리까지 QueryDSL로 작성하고 있었다. `queryFactory.selectFrom(member).where(member.email.eq(email)).fetchFirst()` — 한 줄이면 될 것을 5줄로 쓰고 있었다.
 
 기준이 필요했다.
 
@@ -30,8 +30,8 @@ description: "Repository 쿼리를 어떤 방식으로 구현할 것인가. Meth
 
 | 기준 | Tier 1: Method Naming | Tier 2: @Query | Tier 3: QueryDSL |
 |------|----------------------|----------------|-------------------|
-| 복잡도 | 단일 엔티티, 단순 조건 | DISTINCT, IN, 1-2 JOIN | 동적 필터, 3+ JOIN, 서브쿼리 |
-| 장점 | 메서드명 = 쿼리 의도, 컴파일 안전 | JPQL로 가독성 유지, 적당한 유연성 | 타입 안전, 동적 쿼리, 커스텀 DTO |
+| 복잡도 | 단일 엔티티, 단순 조건(IN 포함) | DISTINCT 단일 컬럼 조회, 1-2 JOIN | 동적 필터, 3+ JOIN, 동적 조건과 조합되는 서브쿼리 |
+| 장점 | 메서드명 = 쿼리 의도, 시작 시점 검증 | JPQL로 가독성 유지, 적당한 유연성 | 타입 안전, 동적 쿼리, 커스텀 DTO |
 | 한계 | 조건 3개 이상이면 메서드명 폭발 | 동적 쿼리 불가, 문자열 기반 | 단순 쿼리에는 오버엔지니어링 |
 | 파일 위치 | JpaRepository 인터페이스 | 같은 인터페이스, @Query 추가 | 별도 @Repository 클래스 |
 
@@ -53,10 +53,10 @@ description: "Repository 쿼리를 어떤 방식으로 구현할 것인가. Meth
 단일 엔티티 + 단순 조건?
   ├─ YES → Method Naming
   └─ NO  ↓
-DISTINCT / IN / 단순 JOIN / 기본 집계?
+DISTINCT 단일 컬럼 / 단순 JOIN / 기본 집계?
   ├─ YES → @Query (JPQL)
   └─ NO  ↓
-동적 필터 / 3+ JOIN / 커스텀 DTO / 서브쿼리?
+동적 필터 / 3+ JOIN / 커스텀 DTO / 동적 조건과 조합되는 서브쿼리?
   ├─ YES → QueryDSL
   └─ NO  → @Query 재검토
 ```
@@ -88,7 +88,7 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 
 메서드명만 보면 "무엇을 조회하는가"가 바로 보인다. `existsByEmail()` — 이메일로 존재 여부를 확인한다. 설명이 필요 없다.
 
-컴파일 타임에 안전하다. 필드명을 오타내면 애플리케이션 시작 시점에 에러가 난다. `findByEmal()` (오타) 같은 실수를 런타임이 아니라 시작 시점에 잡아준다.
+애플리케이션 시작 시점에 검증된다. 필드명을 오타내면 시작 시점에 에러가 난다. `findByEmal()` (오타) 같은 실수를 런타임이 아니라 시작 시점에 잡아준다.
 
 ```java
 public interface CategoryRepository extends JpaRepository<Category, Long> {
@@ -118,7 +118,7 @@ List<ProductOption> findByCategoryIdAndIsActiveOrderBySortOrderAscOptionIdAsc(
 
 ## 4. Tier 2: @Query
 
-DISTINCT, IN절, 단순 JOIN, 기본 집계가 필요하면 @Query를 쓴다.
+DISTINCT로 단일 컬럼을 뽑거나, 단순 JOIN, 기본 집계가 필요하면 @Query를 쓴다.
 
 ```java
 public interface ProductOptionRepository extends JpaRepository<ProductOption, Long> {
@@ -128,13 +128,14 @@ public interface ProductOptionRepository extends JpaRepository<ProductOption, Lo
     boolean existsByCategoryId(Long categoryId);
     List<ProductOption> findByCategoryIdAndType(Long categoryId, String type);
 
-    // ── @Query: DISTINCT, IN 등 중간 복잡도 ──
+    // ── @Query: DISTINCT 단일 컬럼 조회 등 중간 복잡도 ──
     @Query("SELECT DISTINCT p.type FROM ProductOption p WHERE p.categoryId = :categoryId ORDER BY p.type")
     List<String> findDistinctTypesByCategoryId(@Param("categoryId") Long categoryId);
 
     @Query("SELECT DISTINCT p.groupName FROM ProductOption p WHERE p.categoryId = :categoryId ORDER BY p.groupName")
     List<String> findDistinctGroupsByCategoryId(@Param("categoryId") Long categoryId);
 
+    // IN은 메서드명(In 키워드)으로도 가능 — 아래 설명 참고
     @Query("SELECT p FROM ProductOption p WHERE p.categoryId IN :categoryIds")
     List<ProductOption> findByCategoryIdIn(@Param("categoryIds") List<Long> categoryIds);
 
@@ -145,7 +146,9 @@ public interface ProductOptionRepository extends JpaRepository<ProductOption, Lo
 }
 ```
 
-하나의 Repository에 Method Naming과 @Query가 공존한다. 단순한 건 Method Naming으로, DISTINCT나 IN이 필요한 건 @Query로 — 각 메서드의 복잡도에 맞는 방법을 선택했다.
+하나의 Repository에 Method Naming과 @Query가 공존한다. 단순한 건 Method Naming으로, DISTINCT로 단일 컬럼을 뽑는 건 @Query로 — 각 메서드의 복잡도에 맞는 방법을 선택했다.
+
+다만 IN 조회 두 개는 @Query가 꼭 필요한 경우가 아니다. Spring Data 메서드 이름은 `In` 키워드를 지원해서, `findByCategoryIdIn`, `findByCategoryIdAndOptionCodeIn`은 @Query를 떼어도 같은 쿼리가 만들어진다. IN 자체는 Tier 2로 올릴 이유가 아니다.
 
 ### @Param 필수 규칙
 
@@ -192,7 +195,7 @@ QueryDSL은 강력하지만, 이 수준의 쿼리에는 오버엔지니어링이
 
 ## 5. Tier 3: QueryDSL
 
-동적 필터, 3개 이상의 JOIN, 커스텀 DTO projection, 서브쿼리 — 이 중 하나라도 필요하면 QueryDSL을 쓴다.
+동적 필터, 3개 이상의 JOIN, 커스텀 DTO projection, 동적 조건과 조합되는 서브쿼리 — 이 중 하나라도 필요하면 QueryDSL을 쓴다.
 
 ### 별도 @Repository 클래스로 분리
 
@@ -213,7 +216,7 @@ public class ArticleQuerydslRepository {
 
 ### Query Object Pattern
 
-복잡한 쿼리를 읽기 쉽게 만드는 패턴이다. 기본 쿼리(SELECT/FROM/JOIN)와 동적 조건을 분리한다.
+복잡한 쿼리를 읽기 쉽게 만드는 패턴이다. 기본 쿼리(SELECT/FROM/JOIN)와 조건·정렬 조각을 분리한다.
 
 ```java
 @Repository
@@ -223,7 +226,7 @@ public class BannerQuerydslRepository {
     private final JPAQueryFactory queryFactory;
 
     /**
-     * 앱 배너 목록 조회 — 기본 쿼리 + 동적 조건 조합
+     * 앱 배너 목록 조회 — 기본 쿼리 + 조건 조각 조합
      */
     public List<BannerAppRead> findAppBanners(String position, String type, int limit) {
         StringExpression imageUrl = Expressions.stringTemplate(
@@ -253,14 +256,21 @@ public class BannerQuerydslRepository {
     }
 
     /**
-     * 동적 조건: 위치, 날짜, 노출 상태
+     * 노출 조건: 날짜, 노출 상태(공통) + 위치(있을 때만)
      */
     private BooleanExpression applyDisplayConditions(String position) {
         LocalDateTime now = LocalDateTime.now();
-        return banner.position.eq(position)
-            .and(banner.displayStartDate.loe(now))
+        return banner.displayStartDate.loe(now)
             .and(banner.displayEndDate.goe(now))
-            .and(banner.isDisplay.eq(1));
+            .and(banner.isDisplay.eq(1))
+            .and(positionEq(position));
+    }
+
+    /**
+     * position이 없으면 null — and(null)은 조건에서 빠진다
+     */
+    private BooleanExpression positionEq(String position) {
+        return position != null ? banner.position.eq(position) : null;
     }
 
     /**
@@ -275,7 +285,7 @@ public class BannerQuerydslRepository {
 }
 ```
 
-`baseSelectBanner()` — SELECT와 FROM을 정의한다. `applyDisplayConditions()` — 동적 WHERE 조건을 만든다. `applyOrderCondition()` — 동적 ORDER BY를 만든다. 각 조각이 독립적이어서 조합하기 쉽다.
+`baseSelectBanner()` — SELECT와 FROM을 정의한다. `applyDisplayConditions()` — 항상 붙는 공통 노출 조건(날짜, 노출 상태)을 모으고, 위치 조건은 `positionEq()`가 null을 반환하면 빠진다(`eq(null)`은 예외가 나서 null 조각으로 처리한다). `applyOrderCondition()` — 동적 ORDER BY를 만든다. 각 조각이 독립적이어서 조합하기 쉽다.
 
 ### 커스텀 DTO Projection
 
@@ -290,7 +300,7 @@ JPAExpressions.select(attachment.count())
         .and(attachment.isDeleted.eq(0)))
 ```
 
-서브쿼리로 관련 파일 개수를 메인 쿼리에 포함시킨다. @Query JPQL로는 표현하기 어렵고, 엔티티로 가져온 뒤 애플리케이션에서 세면 N+1 문제가 생긴다.
+서브쿼리로 관련 파일 개수를 메인 쿼리에 포함시킨다. 고정된 서브쿼리라면 @Query로도 쓸 수 있다 — QueryDSL-JPA도 결국 JPQL을 생성한다. QueryDSL을 쓴 이유는 이 projection을 검색 조건과 동적으로 조합하고, 필드를 타입 안전하게 다루기 위해서다. 반대로 엔티티로 가져온 뒤 애플리케이션에서 세면 N+1 문제가 생긴다.
 
 ### 동적 필터링
 
@@ -311,11 +321,19 @@ public Page<ArticleSummary> searchArticles(String keyword, String tag, Pageable 
             .exists());
     }
 
-    return baseSelectArticleSummary()
+    List<ArticleSummary> content = baseSelectArticleSummary()
         .where(where)
         .offset(pageable.getOffset())
         .limit(pageable.getPageSize())
-        .fetchPage();
+        .fetch();
+
+    // content 쿼리와 같은 조건을 적용해야 total이 맞는다
+    JPAQuery<Long> countQuery = queryFactory
+        .select(article.count())
+        .from(article)
+        .where(where);
+
+    return PageableExecutionUtils.getPage(content, pageable, countQuery::fetchOne);
 }
 ```
 
@@ -359,7 +377,7 @@ DB 함수(YEAR, MONTH)를 QueryDSL에서 사용한다. 통계 쿼리는 @Query J
 ### Method Naming → @Query
 
 - 메서드명이 30자를 넘으면
-- DISTINCT, IN절이 필요하면
+- DISTINCT로 단일 컬럼을 뽑아야 하면 (IN은 메서드명의 `In` 키워드로 충분하다)
 - 간단한 JOIN이 필요하면 (1-2개)
 
 ### @Query → QueryDSL
@@ -367,9 +385,9 @@ DB 함수(YEAR, MONTH)를 QueryDSL에서 사용한다. 통계 쿼리는 @Query J
 - 동적 필터링이 필요하면 — 사용자 입력에 따라 조건이 달라질 때
 - JOIN이 3개 이상이면
 - 커스텀 DTO projection이 필요하면
-- 서브쿼리가 필요하면
+- 동적 조건과 조합되는 서브쿼리가 필요하면 (고정된 서브쿼리는 @Query로도 된다)
 
-### 한 Repository에 3단계가 공존할 수 있다
+### 한 도메인에 3단계가 공존한다
 
 ProductOptionRepository는 Method Naming과 @Query가 하나의 인터페이스에 공존한다. 이게 정상이다. 메서드마다 복잡도가 다르니, 각 메서드에 맞는 접근법을 쓰면 된다.
 
@@ -396,7 +414,7 @@ public class OrderDomainService {
 
 ### 성능 개선 사례
 
-QueryDSL로 전환하면서 성능이 개선된 사례가 있었다.
+QueryDSL로 옮기던 쿼리에서 성능이 개선된 사례가 있었다.
 
 ```java
 /**
@@ -406,7 +424,7 @@ QueryDSL로 전환하면서 성능이 개선된 사례가 있었다.
  */
 ```
 
-개별 쿼리 3번이 LEFT JOIN 하나로 합쳐졌다. Application-level Join이 적합한 경우도 있지만, 목록 조회에서 여러 테이블의 상태를 한꺼번에 가져와야 할 때는 DB JOIN이 효율적이다.
+개별 쿼리 3번이 LEFT JOIN 하나로 합쳐졌다. 쿼리 수가 줄어든 건 JOIN으로 합친 덕이지 QueryDSL 덕이 아니다 — 같은 JOIN은 @Query로도 쓸 수 있다. QueryDSL을 고르는 근거는 앞의 Tier 3 기준(동적 필터, 커스텀 DTO 등)이고, 쿼리를 JOIN으로 합친 건 그와 별개의 결정이다. Application-level Join이 적합한 경우도 있지만, 목록 조회에서 여러 테이블의 상태를 한꺼번에 가져와야 할 때는 DB JOIN이 효율적이다.
 
 ---
 
@@ -414,7 +432,7 @@ QueryDSL로 전환하면서 성능이 개선된 사례가 있었다.
 
 3단계 전략이 처음부터 있었던 게 아니다. Method Naming으로 시작했고, 한계가 보이면서 @Query를 쓰기 시작했고, 동적 쿼리가 필요해지면서 QueryDSL을 도입했다. 경험이 쌓이면서 자연스럽게 기준이 생긴 것이다.
 
-> **1. 가장 단순한 방법으로 시작하고, 복잡해지면 올린다.** `findByEmail()`을 QueryDSL로 쓸 이유가 없다. Method Naming으로 시작하고, DISTINCT나 IN이 필요하면 @Query로, 동적 쿼리가 필요하면 QueryDSL로 올린다. 반대로 QueryDSL에서 시작하면 단순한 쿼리까지 불필요하게 복잡해진다.
+> **1. 가장 단순한 방법으로 시작하고, 복잡해지면 올린다.** `findByEmail()`을 QueryDSL로 쓸 이유가 없다. Method Naming으로 시작하고, DISTINCT 단일 컬럼 조회나 단순 JOIN이 필요하면 @Query로, 동적 쿼리가 필요하면 QueryDSL로 올린다. 반대로 QueryDSL에서 시작하면 단순한 쿼리까지 불필요하게 복잡해진다.
 
 > **2. QueryDSL은 강력하지만, 간단한 쿼리에는 오버엔지니어링이다.** `queryFactory.selectFrom(member).where(member.email.eq(email)).fetchFirst()` — 이건 `findByEmail()`로 충분하다. 도구의 강력함과 적합함은 다른 문제다.
 

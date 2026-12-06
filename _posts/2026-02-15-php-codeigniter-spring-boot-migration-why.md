@@ -21,7 +21,7 @@ description: "유전자검사 서비스의 PHP CodeIgniter 프로젝트를 Sprin
 | 역할 | 인원 | 비고 |
 |------|------|------|
 | 백엔드 개발 | 1 (나) | 마이그레이션 + 서비스 API + 관리자 API |
-| 프론트엔드 개발 | 1 | 모바일 앱 + 관리자 웹 |
+| 프론트엔드 개발 | 1 | 모바일 앱 |
 | 기획 + 디자인 | 1 | 서비스 기획, UI 디자인 겸임 |
 | 상급자 | 1 | 비 IT 직군 |
 
@@ -143,7 +143,7 @@ $this->form_validation->set_rules('birthday', '생년월일',
 
 **장점**: 위험이 낮다. 하나씩 교체하니까 실패해도 기존 시스템이 돌아간다.
 
-**단점**: PHP와 Spring Boot가 동시에 운영되는 기간이 길어진다. 세션 공유, DB 동시 접근, 배포 복잡도가 증가한다. 무엇보다 데이터 모델을 바꿀 수가 없다 — PHP가 기존 테이블 구조를 전제하고 있으니까.
+**단점**: PHP와 Spring Boot가 동시에 운영되는 기간이 길어진다. 세션 공유, DB 동시 접근, 배포 복잡도가 증가한다. 무엇보다 데이터 모델을 바꾸기가 어렵다 — PHP가 기존 테이블 구조를 전제하고 있으니, 스키마를 바꾸려면 두 시스템 사이의 데이터 동기화나 이중 쓰기까지 감당해야 한다.
 
 ### 병렬 구축 (Big Bang)
 
@@ -153,9 +153,9 @@ $this->form_validation->set_rules('birthday', '생년월일',
 
 **단점**: 전환 시점까지 신규 시스템이 미완성이다. 병렬 개발 기간 동안 기존 시스템도 유지해야 한다.
 
-**병렬 구축을 선택했다.** 이유는 단순했다 — 데이터 모델을 바꾸지 않으면 새 플랜을 팔 수 없다. 점진적 교체로는 플랜 시스템을 도입할 수가 없었다.
+**병렬 구축을 선택했다.** 데이터 모델을 바꾸지 않으면 새 플랜을 팔 수 없다. 점진적 교체로도 동기화나 이중 쓰기를 붙이면 스키마를 바꿀 수는 있다. 하지만 1인 개발 리소스로는 두 시스템과 그 사이의 데이터 동기화를 함께 운영하는 비용이 더 크다고 판단했다.
 
-다만 완전한 Big Bang은 아니었다. 관리자 웹은 Thymeleaf로 내가 직접 만들었지만, 모바일 앱 FE는 기존 PHP API 응답 형식을 기대하고 있었다. 앱 FE를 동시에 전면 재작성할 수는 없었기 때문에 **레거시 호환 계층**을 두기로 했다.
+다만 완전한 Big Bang은 아니었다. 결과적으로 택한 방식은 둘 사이의 하이브리드에 가깝다. 관리자 웹은 Thymeleaf로 내가 직접 만들었지만, 모바일 앱 FE는 기존 PHP API 응답 형식을 기대하고 있었다. 앱 FE를 동시에 전면 재작성할 수는 없었기 때문에 **레거시 호환 계층**을 두기로 했다.
 
 ```
 기존 앱 FE (PHP 응답 형식 기대)
@@ -167,7 +167,9 @@ Spring Boot DomainService / Facade
 새 데이터 모델
 ```
 
-기존 프론트엔드가 기대하는 응답 형식을 유지하면서, 내부 로직은 Spring Boot로 동작하게 만드는 전략이었다. 관리자 웹은 Thymeleaf + Spring Boot로 처음부터 새로 만들면서 레거시 호환 없이 깨끗하게 갈 수 있었다. 이 레거시 호환 계층에 대해서는 [Part 3](/posts/admin-controller-migration-legacy-compatibility/)에서 자세히 다룬다.
+(Application Service는 생략한 단순화 도식이다)
+
+기존 프론트엔드가 기대하는 응답 형식을 유지하면서, 내부 로직은 Spring Boot로 동작하게 만드는 전략이었다. 관리자 웹은 Thymeleaf + Spring Boot로 처음부터 새로 만들면서 레거시 호환 없이 깨끗하게 갈 수 있었다. 이 레거시 호환 계층을 어떻게 운영하고 퇴역시킬지는 [Part 5](/posts/migration-lessons-learned-retrospective/)에서 다룬다.
 
 ---
 
@@ -181,7 +183,7 @@ Spring Boot DomainService / Facade
 
 > 1. **마이그레이션의 동기는 비즈니스다.** 기술 부채만으로는 마이그레이션을 정당화하기 어렵다. "이걸 바꾸지 않으면 새 매출이 불가능하다"가 회사가 전환을 결정한 실제 이유였다.
 >
-> 2. **레거시 분석이 마이그레이션의 절반이다.** 기획서가 없으니 PHP 코드가 곧 스펙이었다. 12개 API, 96개 Admin 컨트롤러, 115개 모델을 읽고 도메인 규칙을 파악하는 데 전체 일정의 상당 부분을 썼다.
+> 2. **레거시 분석은 생각보다 큰 비중을 차지한다.** 기획서가 없으니 PHP 코드가 곧 스펙이었다. 12개 API, 96개 Admin 컨트롤러, 115개 모델을 읽고 도메인 규칙을 파악하는 데 전체 일정의 상당 부분을 썼다.
 >
 > 3. **마이그레이션이라고 해서 마이그레이션만 하는 건 아니다.** 관리자 웹은 Thymeleaf로 직접 만들고, 누락된 기획은 직접 보완하고, FE와 API 스펙을 합의하는 것까지 전부 한 사람의 일이었다. 마이그레이션 인력으로 들어왔지만 실상은 서비스 전체를 다시 세우는 것이었다.
 
@@ -192,6 +194,6 @@ Spring Boot DomainService / Facade
 **시리즈:**
 - **Part 1 (이 글)** — 왜 다시 만들었나
 - [Part 2](/posts/php-to-spring-boot-domain-redesign/) — 도메인 재설계
-- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 레거시 호환과 신규 API
+- [Part 3](/posts/admin-controller-migration-legacy-compatibility/) — 컨트롤러 전환과 신규 API
 - [Part 4](/posts/spring-boot-infrastructure-auth-security/) — 인증, 보안, 인프라
 - [Part 5](/posts/migration-lessons-learned-retrospective/) — 교훈과 수치
