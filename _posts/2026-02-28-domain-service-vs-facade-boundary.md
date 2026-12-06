@@ -148,7 +148,7 @@ public class ArticleReactionFacade {
 }
 ```
 
-45줄. 4개의 메서드가 전부 DomainService에 그대로 위임한다. 변환도, 조합도 없다. "이게 Facade가 필요한가?"라는 의문이 든다. 이 질문은 뒤에서 다시 다룬다.
+4개의 메서드가 전부 DomainService에 그대로 위임한다. 변환도, 조합도 없다. "이게 Facade가 필요한가?"라는 의문이 든다. 이 질문은 뒤에서 다시 다룬다.
 
 참고로 이 글의 예시에서 쓰기 Facade와 DomainService에는 `@Transactional`이 없다. 쓰기 트랜잭션은 이들을 호출하는 Application Service에서 선언하고, 읽기 전용 Facade에만 `@Transactional(readOnly = true)`를 붙인다([Facade 트랜잭션 글](/posts/spring-boot-facade-transaction-architecture/)의 규칙).
 
@@ -193,13 +193,18 @@ public class PricingCalculationFacade {
 
     private final ProductDomainService productDomainService;
     private final CouponDomainService couponDomainService;
+    private final CouponValidationDomainService couponValidationDomainService;
     private final MemberGradeDomainService memberGradeDomainService;
     private final DiscountPolicyDomainService discountPolicyDomainService;
 
     public PriceCalculationResult calculate(Long productId, Long memberId, String couponCode) {
         Product product = productDomainService.getById(productId);
         MemberGrade grade = memberGradeDomainService.getByMemberId(memberId);
-        Coupon coupon = couponDomainService.findByCode(couponCode).orElse(null);
+        // couponCode가 null이면 쿠폰 없이 계산한다
+        Coupon coupon = couponCode == null ? null : couponDomainService.findByCode(couponCode).orElse(null);
+        if (coupon != null && !couponValidationDomainService.validateState(coupon).isValid()) {
+            coupon = null;  // 상태·만료 검증을 통과하지 못한 쿠폰은 적용하지 않는다
+        }
 
         DiscountPolicy policy = discountPolicyDomainService.resolve(product, grade);
         int finalPrice = policy.apply(product.getPrice(), coupon);

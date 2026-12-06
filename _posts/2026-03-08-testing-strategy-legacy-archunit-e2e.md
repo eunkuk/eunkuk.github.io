@@ -173,7 +173,7 @@ public class DashboardController {
 
 문제는 이게 **잘 동작한다**는 것이다. 컴파일도 되고, 런타임 에러도 없다. 코드 리뷰에서도 눈에 띄지 않은 채 넘어가기 쉽다.
 
-하지만 이러면 Controller가 비즈니스 로직을 알게 된다. 나중에 같은 로직을 다른 Controller에서도 쓰고 싶으면? 복붙한다. 그러면 중복이 생기고, 수정할 때 한 곳만 고치고 나머지를 놓친다.
+하지만 이러면 Controller가 비즈니스 로직을 알게 된다. 트랜잭션 경계와 조합 로직이 Controller마다 흩어진다. 그러면 같은 조합이 여러 곳에 중복되고, 수정할 때 한 곳만 고치고 나머지를 놓친다.
 
 ### ArchUnit으로 강제하기
 
@@ -204,6 +204,8 @@ class ArchitectureTest {
             .resideInAnyPackage(
                 "..controller..",
                 "..service..",        // Application Service
+                // 주의: "..service.."는 ..domain..service..에도 매칭된다.
+                // 패키지 구조에 따라 "..application.."처럼 더 구체적으로 지정해야 한다
                 "..dto..",
                 "..response..",
                 "java..",
@@ -265,7 +267,7 @@ public class DashboardController {
 
     @GetMapping
     public ApiResponse<DashboardResponse> index() {
-        return ApiResponse.success(dashboardService.getDashboardData());
+        return ApiResponse.ok(dashboardService.getDashboardData());
     }
 }
 ```
@@ -353,7 +355,7 @@ class OrderControllerTest {
 
 ### E2E 테스트로 전환
 
-`@SpringBootTest`로 전체 컨텍스트를 띄우고, 실제 DB(H2)를 사용하고, 실제 인증 토큰을 발급받아서 테스트한다.
+`@SpringBootTest`로 전체 컨텍스트를 띄우고, 실제로 쿼리가 실행되는 DB(H2 인메모리)를 사용하고, 실제 인증 토큰을 발급받아서 테스트한다. (MockMvc 기반이라 엄밀히는 통합 테스트에 가깝다.)
 
 ```java
 @SpringBootTest
@@ -502,7 +504,7 @@ class OrderAppServiceTest {
     @Test
     void 주문_취소시_알림_발송() {
         Order order = Order.create("상품A", LocalDateTime.now().plusDays(7), 1);
-        when(orderDomainService.getById(1L)).thenReturn(order);
+        when(orderDomainService.getById(1L)).thenReturn(order);  // cancelOrder가 주문을 조회한다고 가정
 
         orderAppService.cancelOrder(1L);
 

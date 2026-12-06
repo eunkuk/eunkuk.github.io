@@ -278,16 +278,16 @@ public void init() {
 | **SQS 기능 패리티가 앱 코드** | Visibility Timeout, 중복 제거, FIFO 등이 SQS에서는 네이티브지만, Hazelcast에서는 전부 앱 레벨 구현. PoC에서도 Visibility Timeout과 FIFO 순서 보장은 구현하지 못함. 유지보수 부담이 큼 |
 | **힙 메모리 의존** | 모든 데이터가 JVM 힙에 존재. 큐가 커지면 앱 메모리에 직접 영향 |
 | **영속성** | 기본적으로 인메모리. 전체 클러스터가 내려가면 데이터 유실. MapStore로 DB 백업 가능하지만 추가 구현 필요 |
-| **Multicast 제약** | 클라우드(AWS, GCP)에서 multicast 안 됨. TCP-IP 또는 Kubernetes 디스커버리 플러그인 필요 |
-| **운영 가시성** | SQS Console, Redis CLI 같은 성숙한 운영 도구 부재. Hazelcast Management Center는 유료 |
+| **Multicast 제약** | 클라우드(AWS, GCP) VPC는 기본적으로 multicast 미지원. TCP-IP 또는 Kubernetes 디스커버리 플러그인 필요 |
+| **운영 가시성** | SQS Console, Redis CLI 같은 성숙한 운영 도구 부재. Hazelcast Management Center는 규모가 커지면 유료 라이선스가 필요하다 |
 
-PoC의 `EventConsumerService`를 보면 문제가 체감된다. 지연 전달 체크, 중복 제거, 재시도 딜레이, DLQ 마킹 — 이 로직이 전부 앱 코드에 있다. SQS를 쓰면 SDK 호출 한 줄로 끝나는 일이다.
+PoC의 `EventConsumerService`를 보면 문제가 체감된다. 지연 전달 체크, 중복 제거, 재시도 딜레이, DLQ 마킹 — 이 로직이 전부 앱 코드에 있다. SQS를 쓰면 설정으로 해결되는 일이다.
 
 > "SQS의 기능을 Hazelcast 위에 직접 만드는 건, SQS가 해주는 일을 내가 떠안는 것이다."
 
 힙 메모리 문제도 실질적이다. `IQueue`의 `maxSize(10000)`은 JVM 힙에 10,000개의 직렬화된 객체가 올라간다는 뜻이다. 이벤트 크기가 커지거나 큐가 밀리면 앱 자체가 OOM으로 죽을 수 있다. SQS는 무제한, Redis도 별도 메모리 공간이니 앱과 분리된다.
 
-클라우드 환경에서 multicast가 안 되는 것도 치명적이다. AWS VPC, GCP VPC 모두 multicast를 지원하지 않는다. 로컬 개발에서는 자동 디스커버리가 잘 되지만, 운영 환경에서는 TCP-IP 목록을 직접 관리하거나 Kubernetes 디스커버리 플러그인(`hazelcast-kubernetes`)을 써야 한다. "외부 인프라 없이"라는 장점이 반감된다.
+클라우드 환경에서 multicast를 쓰기 어려운 것도 치명적이다. AWS VPC, GCP VPC 모두 기본적으로 multicast를 지원하지 않는다. 로컬 개발에서는 자동 디스커버리가 잘 되지만, 운영 환경에서는 TCP-IP 목록을 직접 관리하거나 Kubernetes 디스커버리 플러그인(`hazelcast-kubernetes`)을 써야 한다. "외부 인프라 없이"라는 장점이 반감된다.
 
 ---
 

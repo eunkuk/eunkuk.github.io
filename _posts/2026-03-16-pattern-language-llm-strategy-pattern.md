@@ -66,11 +66,11 @@ description: "면접에서 Strategy Pattern을 바로 설명하지 못했던 경
 
 ```java
 if (templateCode.equals("A")) {
-    return typeAAssembler.assemble(source);
+    // A 타입 조립 로직 ...
 } else if (templateCode.equals("B")) {
-    return typeBAssembler.assemble(source);
+    // B 타입 조립 로직 ...
 } else if (templateCode.equals("C")) {
-    return typeCAssembler.assemble(source);
+    // C 타입 조립 로직 ...
 }
 ```
 
@@ -93,6 +93,7 @@ public class TypeAReportPolicy implements ReportPolicy {
     @Override
     public ReportData assemble(CommonReportSource source) {
         // A 타입 결과지 조립
+        // ... (조립 로직과 반환문 생략)
     }
 }
 ```
@@ -124,7 +125,7 @@ public class TypeAReportPolicy implements ReportPolicy {
 검색어가 없기 때문이다.
 
 "조건문 많을 때 클래스 나누기"로 찾는 것과
-"strategy pattern when policy varies"로 찾는 것은 도달 가능한 정보량이 다르다.
+"strategy pattern when policy varies"로 찾는 것은 (검색어 언어 차이도 섞여 있지만) 도달 가능한 정보량이 다르다.
 
 ### 검증이 안 된다
 
@@ -226,7 +227,7 @@ LLM은 이런 건 잘해준다.
 
 그 면접 이후로 패턴을 보는 방식이 조금 바뀌었다.
 
-예전에는 "문제가 생기면 일단 추상화한다"에 가까웠다면,
+예전에는 "분기문이 버거워지면 그때그때 나눈다"에 가까웠다면,
 이후에는 "이 추상화의 이름이 뭔지, 어떤 범주의 문제인지"를 한 번 더 생각하게 됐다.
 
 예를 들어 지금은 이런 식으로 본다.

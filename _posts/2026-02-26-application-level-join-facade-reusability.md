@@ -3,10 +3,10 @@ title: "Facade로 공용 로직을 뽑았더니 JOIN이 사라졌다 — Applica
 date: 2026-02-26 22:00:00 +0900
 categories: [Architecture]
 tags: [spring-boot, facade, join, query-optimization, ddd, aggregate, application-level-join, retrospective]
-description: "Facade에 공용 로직을 모으면서 발견한 것 — Repository에서 JOIN이 필요 없어진다. Application-level Join과 RDBMS Join의 트레이드오프, Facade 재활용성이 쿼리 전략까지 바꾸는 과정을 기록한다."
+description: "Facade에 공용 로직을 모으면서 발견한 것 — 단건 조회에서는 Repository의 JOIN이 필요 없어진다. Application-level Join과 RDBMS Join의 트레이드오프, Facade 재활용성이 쿼리 전략까지 바꾸는 과정을 기록한다."
 ---
 
-> Facade에 공용 로직을 모으면서 발견한 것 — Repository에서 JOIN이 필요 없어진다. Application-level Join과 RDBMS Join의 트레이드오프, Facade 재활용성이 쿼리 전략까지 바꾸는 과정을 기록한다.
+> Facade에 공용 로직을 모으면서 발견한 것 — 단건 조회에서는 Repository의 JOIN이 필요 없어진다. Application-level Join과 RDBMS Join의 트레이드오프, Facade 재활용성이 쿼리 전략까지 바꾸는 과정을 기록한다.
 
 ---
 
@@ -146,6 +146,7 @@ public class OrderQueryFacade {
     public OrderDetailResponse getOrderDetail(Long orderId) {
         Order order = orderDomainService.getById(orderId);
         Member member = memberDomainService.getById(order.getMemberId());
+        // 결제가 없을 수 있다면 findByOrderId().orElse(null)
         Payment payment = paymentDomainService.getByOrderId(orderId);
         return OrderDetailResponse.of(order, member, payment);
     }
@@ -153,17 +154,17 @@ public class OrderQueryFacade {
 ```
 
 ```java
-// Order Repository: order 테이블만 조회, JOIN 없음
+// OrderDomainService: order 테이블만 조회, JOIN 없음
 public Order findById(Long orderId) {
     return orderRepository.findById(orderId).orElseThrow();
 }
 
-// Member Repository: member 테이블만 조회
+// MemberDomainService: member 테이블만 조회
 public Member findById(Long memberId) {
     return memberRepository.findById(memberId).orElseThrow();
 }
 
-// Payment Repository: payment 테이블만 조회
+// PaymentDomainService: payment 테이블만 조회
 public Payment findByOrderId(Long orderId) {
     return paymentRepository.findByOrderId(orderId).orElseThrow();
 }
@@ -248,7 +249,7 @@ Application-level Join은 만능이 아니다.
 
 **캐싱 용이.** RDBMS Join은 결과 전체를 캐싱해야 하지만, Application-level Join은 각 Aggregate를 독립적으로 캐싱할 수 있다. 회원 정보가 바뀌면 회원 캐시만 무효화하면 된다. 주문 캐시, 결제 캐시는 그대로 유효하다.
 
-**재사용성.** `memberDomainService.getById()`는 주문 상세에서도, 이용권 상세에서도, 배송 상세에서도 재사용된다. JOIN 쿼리 안에 묶여 있으면 재사용이 안 된다.
+**재사용성.** `memberDomainService.getById()`는 주문 상세에서도, 배송 상세에서도 재사용된다. JOIN 쿼리 안에 묶여 있으면 재사용이 안 된다.
 
 ### 단점
 

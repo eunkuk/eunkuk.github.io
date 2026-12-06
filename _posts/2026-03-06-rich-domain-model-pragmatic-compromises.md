@@ -171,11 +171,11 @@ public class Member {
     }
 
     // 관리자 생성
-    public static Member createAdmin(String email, String password,
+    public static Member createAdmin(String email, String encodedPassword,
                                       String username, String nickname) {
         Member member = new Member();
         member.email = email;
-        member.password = password;
+        member.password = encodedPassword;
         member.username = username;
         member.nickname = nickname;
         member.state = MemberState.ACTIVE.getCode();
@@ -294,7 +294,7 @@ if (order.getStatusEnum() == OrderStatus.CONFIRMED) { ... }
 
 ### 타협 2: ID 참조
 
-DDD 교과서에서는 Aggregate 간 참조를 ID로 하라고 한다. `@ManyToOne`을 쓰지 않고 `Long memberId`를 쓴다.
+이건 타협이라기보다 원칙을 따른 선택이다. DDD 교과서에서는 Aggregate 간 참조를 ID로 하라고 한다. `@ManyToOne`을 쓰지 않고 `Long memberId`를 쓴다.
 
 ```java
 // 우리의 방식: ID 참조
@@ -309,7 +309,7 @@ private Long memberId;
 
 이것은 DDD 원칙을 따른 것이기도 하지만, 현실적인 이유도 있었다.
 
-1. **순환 참조 방지** — Member가 Order를 참조하고, Order가 Member를 참조하면 직렬화 시 무한 루프
+1. **순환 참조 방지** — 양방향 매핑(Member ↔ Order)을 두고 엔티티를 그대로 직렬화하면 무한 루프가 생긴다. 단방향 `@ManyToOne`만으로 생기는 문제는 아니지만, ID 참조면 그 여지 자체가 없다
 2. **지연 로딩 이슈 방지** — `@ManyToOne(LAZY)`로 해도 프록시 초기화 시점 문제가 있다
 3. **Aggregate 경계 명확화** — Order와 Member는 다른 Aggregate. ID로 참조하면 경계가 명확하다
 
@@ -377,7 +377,7 @@ protected void onUpdate() {
 
 ```
 PK → FK → Business Fields → Status → Audit
-→ Factory Methods → Enum Conversion → Domain Logic → Validation
+→ Factory Methods → Enum Conversion → State Transition → Domain Logic
 ```
 
 각 섹션을 주석으로 구분한다.
@@ -429,7 +429,7 @@ Rich Domain Model은 스펙트럼이다. Anemic에서 Full DDD Aggregate까지 �
 
 > **1. Rich Domain Model은 all-or-nothing이 아니다.** 정적 팩토리와 상태 전이 메서드를 도입하는 것만으로도 Anemic Model보다 훨씬 안전하다. Full DDD까지 가지 않아도 `setStatus(99)` 같은 실수를 막을 수 있다. 프로젝트 상황에 맞는 수준을 찾는 것이 중요하다.
 
-> **2. 레거시와의 호환성은 현실적인 제약이다.** Integer 상태 코드, null 방어, Hibernate 어노테이션 — 이론적으로는 더 나은 방법이 있지만, 전환 비용이 이점을 초과하는 경우가 있다. "나중에 바꾸겠다"는 계획보다 "지금 동작하는 타협"이 현실적이다.
+> **2. 레거시와의 호환성은 현실적인 제약이다.** Integer 상태 코드, null 방어 — 이론적으로는 더 나은 방법이 있지만, 전환 비용이 이점을 초과하는 경우가 있다. (Hibernate 어노테이션은 결이 다르다. 레거시 때문이 아니라 간결함을 택한 것이다.) "나중에 바꾸겠다"는 계획보다 "지금 동작하는 타협"이 현실적이다.
 
 > **3. 금지 목록은 타협 없이 지켜야 한다.** `@Setter`, `@Builder`, `@AllArgsConstructor` — 이 세 가지는 불변식을 우회하는 통로다. Integer 상태 코드나 null 방어는 타협해도 되지만, 외부에서 엔티티 상태를 마음대로 바꿀 수 있는 통로는 절대 열어두면 안 된다. 이 통로를 한번 열면, 비즈니스 규칙을 엔티티에 넣는 의미가 사라진다.
 

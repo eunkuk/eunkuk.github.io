@@ -111,7 +111,7 @@ include 'project-service-be'
 include 'project-app-common'
 ```
 
-6개 모듈. 의존 관계는 안쪽에서 바깥쪽으로 흐른다.
+6개 모듈. 바깥 모듈이 안쪽 모듈에 의존한다(아래 그림에서 아래쪽 모듈이 위쪽 모듈을 가져다 쓴다).
 
 ```
 project-common          ← 유틸리티, 예외 기본 클래스 (Spring 의존 없음)
@@ -198,6 +198,8 @@ public class GenePlanFacade {
 
 Admin에서 검사 결과를 확인할 때도, Service에서 사용자가 앱으로 결과를 조회할 때도, `GenePlanFacade`를 호출한다. 이용권 → 키트 → 유전자 데이터 → 검사 결과로 이어지는 도메인 탐색 로직이 한 곳에만 존재한다.
 
+아래 표는 주요 Facade만 추린 것이다.
+
 | Facade | 역할 |
 |--------|------|
 | `VoucherFacade` | 이용권 발급·검증·상태 관리 |
@@ -280,7 +282,7 @@ Facade를 `app-common`에 둔 이유, 트랜잭션 경계를 어디서 긋는지
 
 ### 빌드 시간
 
-`project-domain`을 수정하면 이에 의존하는 `project-infra`, `project-app-common`, `project-admin-be`, `project-service-be`가 전부 다시 컴파일된다. Gradle의 증분 빌드가 어느 정도 완화해주지만, 엔티티를 수정하면 사실상 전체 리빌드에 가깝다.
+`project-domain`의 공개 시그니처가 바뀌면 이에 의존하는 `project-infra`, `project-app-common`, `project-admin-be`, `project-service-be`도 다시 컴파일된다. Gradle의 compile avoidance와 증분 빌드가 어느 정도 완화해주지만, 엔티티 필드를 수정하면 사실상 전체 리빌드에 가깝다.
 
 ```bash
 # 엔티티 하나 수정 후 빌드

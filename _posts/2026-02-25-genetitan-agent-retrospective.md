@@ -20,7 +20,7 @@ description: "전임자가 남긴 자동화 스크립트를 연구원이 직접 
 
 그러던 중 서버에서 `array_db.py`라는 Python 스크립트를 발견했다. 전임 개발자가 만든 것이었다. 코드를 뜯어보니 APT(Affymetrix Power Tools)를 순차 호출해서 분석 파이프라인을 자동화하는 구조였다. Suite가 GUI로 해주는 것을 CLI 레벨에서 스크립트로 돌리는 방식이었다. 하지만 **전임자가 퇴사하면서 사용법이 유실**된 상태였고, 연구원들은 다시 Suite로 돌아가서 수동으로 분석하고 있었다.
 
-코드를 분석해보니 이런 파이프라인이 들어 있었다.
+코드를 분석해보니 이런 파이프라인이 들어 있었다(주요 단계만 그린 것이다).
 
 ```
 CEL 파일 → QC 분석 → DQC 필터링 (≥0.82) → Step1 Genotyping →
@@ -134,7 +134,7 @@ GUI가 있으면 달라진다. 어느 단계에서 실패했는지 화면에 바
 
 Electron으로 앱을 만들어본 경험이 있었다. 잘 동작했고, 생태계도 성숙하다. 그런데 이 프로젝트에는 맞지 않았다.
 
-GeneTitan Agent는 APT 바이너리(~300MB), R 패키지, Axiom 라이브러리 파일을 같이 배포해야 한다. Electron은 Chromium 전체를 번들링하기 때문에 아무것도 안 해도 100MB가 넘는다. 여기에 Chromium까지 얹으면 설치 파일이 500MB를 넘길 판이었다.
+GeneTitan Agent는 APT 바이너리(~300MB), R 패키지, Axiom 라이브러리 파일을 같이 배포해야 한다. Electron은 Chromium 전체를 번들링하기 때문에 아무것도 안 해도 100MB가 넘는다. 이걸 APT 바이너리와 나머지 배포물 위에 얹으면 설치 파일이 500MB를 넘길 판이었다.
 
 | 비교 항목 | Electron | Tauri |
 |----------|----------|-------|
@@ -143,6 +143,8 @@ GeneTitan Agent는 APT 바이너리(~300MB), R 패키지, Axiom 라이브러리 
 | 백엔드 언어 | Node.js | **Rust** |
 | 프로세스 실행 | child_process | **std::process::Command** |
 | 파일 시스템 | fs 모듈 | **Rust std::fs** |
+
+(Tauri도 Windows에서는 Chromium 기반인 WebView2로 화면을 그리므로, WebView2 프로세스가 쓰는 메모리는 따로 든다.)
 
 랩 워크스테이션은 사양이 넉넉하지 않은 경우가 많다. 분석 장비 옆에 붙어있는 PC에서 Electron 앱이 메모리를 500MB씩 잡아먹으면 분석 자체에 영향을 줄 수 있었다. Tauri는 앱 자체가 4-13MB이고, 메모리 사용량도 Electron의 1/5 수준이다. 랩 환경에는 Tauri가 맞았다.
 
@@ -166,7 +168,9 @@ pub fn filter_by_dqc(
 
     for line in reader.lines() {
         let line = line?;
+        // 헤더·주석 줄 스킵은 생략
         // TSV 파싱 → DQC 값 추출 → 임계값 비교
+        // ... fields, dqc_col, cel_path를 구하는 부분 생략
         let dqc: f64 = fields[dqc_col].parse()?;
         if dqc >= threshold {
             passed.push(cel_path);
@@ -178,7 +182,7 @@ pub fn filter_by_dqc(
 }
 ```
 
-유전자검사 데이터는 틀리면 안 된다. 필터링에서 한 샘플이 빠지거나 잘못 포함되면 검사 결과가 달라진다. Rust의 타입 시스템과 에러 핸들링(`Result`, `Option`)이 이런 실수를 컴파일 타임에 잡아주는 건, 사후적으로 보면 좋은 선택이었다. 하지만 처음부터 "정확성 때문에 Rust를 골랐다"고 말하면 포장이다. **새 언어를 실무에 써보고 싶었고, 마침 적합한 프로젝트가 있었다.** 그게 솔직한 이유다.
+유전자검사 데이터는 틀리면 안 된다. 필터링에서 한 샘플이 빠지거나 잘못 포함되면 검사 결과가 달라진다. Rust의 타입 시스템과 에러 핸들링(`Result`, `Option`)이 실패 가능성을 `Result`로 드러내 처리하게 강제하는 건, 사후적으로 보면 좋은 선택이었다. 하지만 처음부터 "정확성 때문에 Rust를 골랐다"고 말하면 포장이다. **새 언어를 실무에 써보고 싶었고, 마침 적합한 프로젝트가 있었다.** 그게 솔직한 이유다.
 
 > 기술 선택에 개인적 동기가 섞이는 건 자연스러운 일이다. 중요한 건 그 동기가 프로젝트에 해가 되지 않는지, 기술적으로도 합리적인 선택인지를 같이 따져보는 것이다.
 
@@ -215,7 +219,7 @@ genetitan-agent/
 Tauri의 IPC(Inter-Process Communication)가 프론트엔드와 백엔드를 연결한다. React 컴포넌트에서 `invoke('execute_auto_pipeline', { ... })`을 호출하면 Rust의 `execute_auto_pipeline` 함수가 실행되고, `emit('pipeline-progress', ...)`로 실시간 진행률을 프론트엔드에 쏴준다.
 
 ```
-[React Frontend]  ──invoke──>  [Rust Backend]  ──Command──>  [APT/R/Perl]
+[React Frontend]  ──invoke──>  [Rust Backend]  ──Command──>  [APT/R]
        ↑                            │
        └──────── emit (이벤트) ──────┘
 ```

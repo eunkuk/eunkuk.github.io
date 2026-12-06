@@ -49,13 +49,13 @@ Claude CLI를 프로젝트마다 반복 실행하고 있었다.
 
 | 선택지 | 장점 | 단점 |
 |--------|------|------|
-| 웹앱 (Next.js) | 배포 간편, 크로스 플랫폼 | 로컬 CLI 실행 불가, 서버 필요 |
+| 웹앱 (Next.js) | 배포 간편, 크로스 플랫폼 | 브라우저만으로는 로컬 CLI 실행 불가(로컬 서버가 따로 필요) |
 | Electron | 생태계 성숙, Node.js | 번들 100MB+, 메모리 500MB+ |
 | **Tauri** | **번들 4-13MB, Rust 백엔드** | 생태계 상대적으로 작음 |
 
-Claude CLI는 로컬에서 실행되는 프로세스다. 웹앱에서는 로컬 CLI를 직접 실행할 수 없다. 데스크톱 앱이어야 했다.
+Claude CLI는 로컬에서 실행되는 프로세스다. 브라우저만으로는 로컬 CLI를 직접 실행할 수 없고, 로컬 서버를 따로 띄워야 한다. 데스크톱 앱 쪽이 맞았다.
 
-Tauri를 고른 결정적 이유는 Rust 백엔드다. `std::process::Command`로 CLI 프로세스를 세밀하게 제어할 수 있고, Tokio 비동기 런타임으로 여러 에이전트를 동시에 돌릴 수 있다. 프론트엔드는 React + Tailwind CSS로 빠르게 만들 수 있다. Rust 백엔드의 성능과 React 프론트엔드의 유연성, 거기에 데스크톱 네이티브 실행까지. 조합이 맞았다.
+Tauri를 고른 결정적 이유는 Rust 백엔드다. `std::process::Command`로 CLI 프로세스를 세밀하게 제어할 수 있고, Tokio 비동기 런타임으로 여러 에이전트를 동시에 돌릴 수 있다. (프로세스 제어 자체는 Electron에서도 `child_process`로 가능하다. 차이는 표의 번들 크기와 메모리 쪽이다.) 프론트엔드는 React + Tailwind CSS로 빠르게 만들 수 있다. Rust 백엔드의 성능과 React 프론트엔드의 유연성, 거기에 데스크톱 네이티브 실행까지. 조합이 맞았다.
 
 > CLI 프로세스를 직접 관리해야 하는 도구에서 Tauri(Rust)는 자연스러운 선택이었다. `Command` + Tokio 조합으로 프로세스 생성, stdout 스트리밍, 비동기 실행을 모두 안정적으로 처리할 수 있다.
 
@@ -119,7 +119,7 @@ pub enum AgentRole {
               start()
     Idle ──────────────> Running
      ↑                    │   │
-     │        resume()    │   │
+     │        pause()     │   │
      │    ┌──────────────┘   │
      │    ↓                   │
      │  Paused                │
@@ -386,7 +386,7 @@ React event listener (useEffect + listen)
 UI 업데이트 (자동 스크롤, 출력 버퍼링)
 ```
 
-Tauri의 이벤트 시스템은 Rust에서 React로의 단방향 스트리밍 채널이다. `app.emit()`은 WebView의 JavaScript 런타임으로 이벤트를 보내고, React 쪽에서 `listen()`으로 받는다. HTTP도 WebSocket도 아닌, Tauri 자체의 IPC 브릿지를 사용하기 때문에 네트워크 오버헤드가 없다.
+Tauri의 이벤트 시스템을 여기서는 백엔드 → 프론트엔드 방향으로만 썼다. Rust에서 React로 가는 스트리밍 채널이다. `app.emit()`은 WebView의 JavaScript 런타임으로 이벤트를 보내고, React 쪽에서 `listen()`으로 받는다. HTTP도 WebSocket도 아닌, Tauri 자체의 IPC 브릿지를 사용하기 때문에 네트워크 오버헤드가 없다.
 
 React 쪽의 이벤트 리스너는 이렇게 구성된다.
 
@@ -648,7 +648,7 @@ interface Task {
 interface DailyEvaluation {
   id?: number;
   projectId: number;
-  date: string;       // "2026-02-21"
+  date: string;       // "2026-01-10"
   summary: string;
   score: number;       // 1-10
 }
@@ -730,7 +730,7 @@ import { invoke } from '@tauri-apps/api/core';
 interface AgentCardProps {
   role: string;
   icon: string;
-  status: 'idle' | 'running' | 'completed' | 'error';
+  status: 'idle' | 'running' | 'paused' | 'completed' | 'error';
   output: string[];
 }
 
@@ -738,6 +738,7 @@ function AgentCard({ role, icon, status, output }: AgentCardProps) {
   const statusColor = {
     idle: 'bg-gray-100 dark:bg-gray-800',
     running: 'bg-blue-50 dark:bg-blue-900/30 border-blue-400',
+    paused: 'bg-yellow-50 dark:bg-yellow-900/30 border-yellow-400',
     completed: 'bg-green-50 dark:bg-green-900/30 border-green-400',
     error: 'bg-red-50 dark:bg-red-900/30 border-red-400',
   }[status];
@@ -777,7 +778,7 @@ function AgentDashboard() {
           ...prev,
           [role]: {
             ...prev[role],
-            status: 'running',
+            status: 'running', // (완료·에러 전환 처리는 생략)
             output: [...(prev[role]?.output || []), text],
           },
         }));
@@ -861,7 +862,7 @@ function OutputViewer({ output }: { output: string[] }) {
 
 ### Local-first AI 도구의 장점
 
-이 도구의 데이터는 전부 로컬에 남는다. 세션 기록, 체크포인트, 프로젝트 메타데이터 — 외부 서버로 나가지 않는다. API 키도 앱이 관리하지 않는다. Claude CLI와 Gemini CLI가 각자의 인증을 처리하므로, 이 도구는 CLI를 호출만 할 뿐 자격 증명을 모른다.
+이 도구의 데이터는 전부 로컬에 남는다. 세션 기록, 체크포인트, 프로젝트 메타데이터 — 앱이 따로 외부 서버로 보내지 않는다. API 키도 앱이 관리하지 않는다. Claude CLI와 Gemini CLI가 각자의 인증을 처리하므로, 이 도구는 CLI를 호출만 할 뿐 자격 증명을 모른다.
 
 | 특성 | 설명 |
 |------|------|
@@ -870,15 +871,17 @@ function OutputViewer({ output }: { output: string[] }) {
 | 오프라인 세션 리뷰 | 인터넷 없이도 이전 세션 기록 조회 가능 |
 | 프라이버시 | 코드와 프롬프트가 앱 개발자 서버에 전송되지 않음 |
 
+앱이 자격 증명을 다루지 않고 세션 데이터가 로컬에 남는다는 점은 장점이다. 다만 모든 에이전트를 권한 확인을 건너뛰는 플래그(`--dangerously-skip-permissions`, `--yolo`)로 실행하고, 프롬프트와 코드는 LLM 제공자에게 전송된다. 그래서 "보안상 유리하다"고까지 말하긴 어렵다.
+
 ### 한계
 
-현재 한계도 뚜렷하다.
+멈춘 시점의 한계도 뚜렷했다.
 
 **CLI 프로세스 관리의 복잡성.** subprocess를 직접 관리하는 건 예상보다 까다롭다. 프로세스가 hang 걸리거나, 예상치 못한 stderr 출력이 나오거나, exit code가 비정상인 경우를 모두 처리해야 한다. 특히 Windows에서 프로세스 종료가 깔끔하지 않을 때가 있다. 돌아보면 hang의 원인 일부는 위 코드에 있었을 수도 있다. `execute_cli_streaming`은 stderr를 piped로 열어 두고 읽지 않는데, stderr 출력이 많으면 파이프 버퍼가 차서 자식 프로세스가 쓰기에서 블록될 수 있다. stderr를 별도 태스크로 읽어 비워 주거나(drain), 필요 없다면 `Stdio::null()`로 돌리는 편이 안전하다.
 
-**토큰 추정의 부정확성.** `chars.count() / 3`은 어디까지나 휴리스틱이다. 특히 한국어가 많은 프롬프트에서는 실제 토큰 수보다 크게 적게 나온다. CLI가 토큰 사용량을 직접 리포트하는 API가 있다면 정확한 수치를 쓸 수 있겠지만, 현재는 근사값으로 만족하고 있다.
+**토큰 추정의 부정확성.** `chars.count() / 3`은 어디까지나 휴리스틱이다. 특히 한국어가 많은 프롬프트에서는 실제 토큰 수보다 크게 적게 나온다. CLI가 토큰 사용량을 직접 리포트하는 API가 있었다면 정확한 수치를 쓸 수 있었겠지만, 근사값으로 만족했다.
 
-**에이전트 간 컨텍스트 전달.** 현재는 에이전트 A의 출력을 에이전트 B의 입력으로 수동 연결하는 구조다. Orchestrator가 자동으로 파이프라이닝하는 기능은 구현하지 못한 채 멈췄다.
+**에이전트 간 컨텍스트 전달.** 멈춘 시점까지 에이전트 A의 출력을 에이전트 B의 입력으로 수동 연결하는 구조였다. Orchestrator가 자동으로 파이프라이닝하는 기능은 구현하지 못한 채 멈췄다.
 
 ### 그리고 멈췄다
 
@@ -907,6 +910,6 @@ function OutputViewer({ output }: { output: string[] }) {
 > 1. **CliProvider 트레이트** — LLM 교체 비용을 최소화. 새 CLI 도구를 30분 안에 통합 가능
 > 2. **역할 분리** — "만능"보다 "전문"이 낫다. 시스템 프롬프트의 역할 경계가 출력 품질을 결정한다
 > 3. **줄 단위 스트리밍** — CLI 도구에서도 출력이 나오는 대로 보여주는 실시간 피드백을 만들 수 있다(메시지 단위는 `stream-json` 파싱, 토큰 단위는 `--include-partial-messages` 추가 필요)
-> 4. **Local-first** — 데이터가 로컬에 남고, 앱이 자격 증명을 모르는 구조가 보안과 프라이버시 면에서 유리하다
+> 4. **Local-first** — 데이터가 로컬에 남고, 앱이 자격 증명을 다루지 않는 구조는 장점이다. 다만 권한 확인을 건너뛰는 플래그로 실행하고 프롬프트와 코드는 LLM 제공자에게 전송되므로 "보안상 유리하다"고까지 말하긴 어렵다
 
 CLI를 반복 실행하던 것에서, 9개 전문 에이전트를 대시보드에서 오케스트레이션하는 것으로. 도구의 형태가 바뀌면 작업 방식이 바뀐다. 비록 이 도구가 제품으로 완성되지는 못했지만, 직접 만들어보면서 얻은 설계 감각 — 트레이트 추상화, 스트리밍 아키텍처, 세션 관리 — 은 프레임워크를 쓸 때도 "왜 이렇게 동작하는지"를 이해하는 기반이 된다. 때로는 완성하지 못한 프로젝트가 가장 많이 가르쳐준다.

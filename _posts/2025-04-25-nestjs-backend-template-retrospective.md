@@ -107,7 +107,7 @@ class ResponseEntity<T> {
 }
 ```
 
-성공이면 `ResponseEntity.OK(data)`, 실패면 `throw new ApiException(CODE.XXX)`. 컨트롤러에서 이 규칙만 따르면 응답이 `{ code, message, data }` 형태로 통일된다. 성공 응답은 컨트롤러가 반환한 `ResponseEntity` 객체가 그대로 JSON으로 직렬화되면서 이 형태가 되고, 실패 응답은 아래 전역 예외 필터가 같은 형태로 만들어 준다. 예외 필터는 이름 그대로 예외만 처리한다.
+성공이면 `ResponseEntity.OK(data)`, 실패면 `throw new ApiException(CODE.XXX)`. 컨트롤러에서 이 규칙만 따르면 응답이 `{ code, message, data }` 형태로 통일된다. 성공 응답은 컨트롤러가 반환한 `ResponseEntity` 객체가 (별도 직렬화 인터셉터 없이) 그대로 JSON으로 직렬화되면서 이 형태가 되고, 실패 응답은 아래 전역 예외 필터가 같은 형태로 만들어 준다. 예외 필터는 이름 그대로 예외만 처리한다.
 
 ### 전역 예외 필터
 
@@ -163,7 +163,7 @@ export class AuthGuard implements CanActivate {
 }
 ```
 
-세 단계 검증: 토큰 존재 → 서명 유효성 → 블랙리스트 미등록.
+토큰을 꺼낸 뒤 세 단계를 거친다: 서명 검증 → 블랙리스트 확인 → request에 payload 주입.
 
 ---
 
@@ -186,7 +186,7 @@ export class LoggingInterceptor implements NestInterceptor {
 }
 ```
 
-요청마다 UUID 기반 `traceId`를 생성한다. 시작/종료 로그에 같은 traceId가 붙으니까, 로그가 섞여도 하나의 요청 흐름을 추적할 수 있다.
+요청마다 UUID 기반 `traceId`를 생성한다. 시작/종료 로그에 같은 traceId가 붙으니까, 로그가 섞여도 하나의 요청의 시작과 끝을 짝지을 수 있다. 다만 한계가 있다. traceId는 인터셉터의 시작/종료 로그에만 붙고 서비스 내부 로그로는 전파되지 않으며(AsyncLocalStorage 같은 컨텍스트 전파가 없다), Guard에서 실패한 요청은 인터셉터에 도달하기 전이라 traceId 자체가 없다.
 
 payload는 `truncateAndStringify()`로 1000자까지만 기록한다. File/Blob은 `"size: {bytes} bytes"`로 대체하고, 배열이 10개 넘으면 `[Array(N)]`으로 축약한다. 로그가 너무 커지는 걸 방지하면서 디버깅에 필요한 정보는 남긴다.
 
@@ -279,7 +279,7 @@ Java/Spring Boot를 주력으로 쓰는 입장에서 NestJS를 찍먹하며 느�
 
 **1. 세팅부터 실행까지가 빠르다.** `nest new`로 프로젝트를 만들면 바로 돌아간다. Spring Boot도 Spring Initializr가 있지만, Gradle 빌드 시간 + JVM 기동 시간을 합치면 체감 차이가 크다. NestJS는 `npm run start:dev`로 핫리로드까지 1~2초면 된다.
 
-**2. 데코레이터 조합이 유연하다.** Spring의 커스텀 어노테이션도 가능하지만 AOP + 리플렉션 조합이 무겁다. NestJS의 `applyDecorators()`는 여러 데코레이터를 함수 하나로 합치는 게 훨씬 간결하다. Swagger 문서화를 커스텀 데코레이터로 묶은 것도 이 덕분이다.
+**2. 데코레이터 조합이 유연하다.** Spring도 합성(메타) 어노테이션으로 여러 어노테이션을 묶을 수 있지만, NestJS의 `applyDecorators()`로 여러 데코레이터를 함수 하나로 합치는 쪽이 더 간단하게 느껴졌다. Swagger 문서화를 커스텀 데코레이터로 묶은 것도 이 덕분이다.
 
 **3. TypeScript의 타입 시스템.** Java의 제네릭보다 유연하다. `ResponseEntity<T>`, DTO 변환, 유니온 타입 같은 걸 적은 코드로 표현할 수 있다.
 
@@ -289,7 +289,7 @@ Java/Spring Boot를 주력으로 쓰는 입장에서 NestJS를 찍먹하며 느�
 
 **2. 트랜잭션 관리가 아쉽다.** Spring의 `@Transactional`은 선언만 하면 AOP가 알아서 처리한다. TypeORM에서 트랜잭션을 쓰려면 `QueryRunner`를 직접 만들거나 `DataSource.transaction()` 콜백을 써야 한다. 서비스 레이어에 트랜잭션 보일러플레이트가 섞이는 느낌이 있다.
 
-**3. 생태계 성숙도 차이.** Spring Security 하나면 OAuth2, SAML, LDAP, 메서드 시큐리티까지 다 커버된다. NestJS에서는 Passport + @nestjs/jwt + Redis + Guard를 직접 조합해야 한다. 이 보일러플레이트의 auth 모듈이 길어진 이유이기도 하다.
+**3. 생태계 성숙도 차이.** Spring Security 하나면 OAuth2, SAML, LDAP, 메서드 시큐리티까지 다 커버된다. NestJS에서는 @nestjs/jwt + Redis + 커스텀 Guard(`CanActivate`)를 직접 조합해야 했다. 이 보일러플레이트의 auth 모듈이 길어진 이유이기도 하다.
 
 **4. 운영 도구.** Spring Boot Actuator, Micrometer, 프로파일링 도구 같은 운영 생태계가 NestJS에는 부족하다. 모니터링을 붙이려면 직접 구성해야 할 게 많다.
 

@@ -245,7 +245,7 @@ DomainService는 Enterprise Business Rules다. "주문의 상태가 CREATED일 �
 |------|------|------|------|
 | Application Service | 가이드 준수, 테스트 용이, 경계 명확 | 위임 boilerplate | 채택 |
 | Facade | 간결, 위임 레이어 제거 | 3개 가이드 문서 위반, 트랜잭션 경계 중복·모호 | 거부 |
-| Controller | Service 레이어 생략 가능 | WebMvcTest 불가, TX·영속성 컨텍스트 범위 확장, 계층 오염 | 절대 거부 |
+| Controller | Service 레이어 생략 가능 | `@WebMvcTest`로 트랜잭션 동작 검증 불가, TX·영속성 컨텍스트 범위 확장, 계층 오염 | 절대 거부 |
 
 ### 왜 Application Service인가
 
@@ -338,13 +338,13 @@ public class PostController {
 }
 ```
 
-1. **WebMvcTest 불가.** `@WebMvcTest`는 웹 계층만 로드한다. Controller에 `@Transactional`이 있으면 DataSource가 필요한데, `@WebMvcTest`는 DataSource를 로드하지 않는다.
+1. **`@WebMvcTest`로는 트랜잭션 동작을 검증할 수 없다.** `@WebMvcTest`는 웹 계층만 로드하고 DataSource나 트랜잭션 매니저는 로드하지 않는다. Controller에 `@Transactional`이 있으면 그 동작을 확인하려고 결국 더 무거운 통합 테스트가 필요해진다.
 2. **트랜잭션 범위 확장.** Controller에서 트랜잭션이 시작되면 트랜잭션과 영속성 컨텍스트의 범위가 컨트롤러(응답 변환)까지 넓어진다. 커넥션을 더 오래 잡고, 응답을 만드는 도중의 지연 로딩도 조용히 성공해버려 어디서 쿼리가 나가는지 보이지 않게 된다. (OSIV는 이와 별개의 설정이지만, 영속성 컨텍스트를 뷰까지 끌고 간다는 점에서 같은 종류의 문제다.)
 3. **계층 오염.** Controller는 HTTP 요청을 받아서 Service에 위임하는 역할이다. 트랜잭션 관리까지 맡기면 단일 책임 원칙 위반이다.
 
 ---
 
-## 5. V2-V5 아키텍처 논쟁 기록
+## 5. V2-V6 아키텍처 논쟁 기록
 
 이 아키텍처를 확정하기까지 Claude와 Gemini 간의 논쟁이 있었다. 같은 코드를 보여주고 리뷰를 요청했을 때, 정반대의 견해가 나왔다.
 
@@ -354,7 +354,7 @@ public class PostController {
 |------|------|----------|------|
 | V2 | Claude | 현재 구조 건전, Service 조합 패턴 우수 | 기준 채택 |
 | V3 | Gemini | Facade에 `@Transactional`, Service 불필요 | 거부 |
-| V4 | Claude | V2 기반 + Controller TX 조건부 허용 | 부분 철회 |
+| V4 | Claude | V2 기반 + Controller TX 조건부 허용 | 철회 |
 | V5 | Gemini | Controller TX 위험 경고 + V3 재주장 | 부분 수용 |
 | V6 | 최종 | V2 기반 + V5 지적 수용 + 실용적 개선 | 최종안 |
 
@@ -384,7 +384,7 @@ public class VoucherAdminService {
 
 ### V4: Claude — "Controller TX를 조건부로 허용하자"
 
-V3의 지적을 Claude에게 보여주고 재평가를 요청했다. 기본 입장(V2)을 유지하면서도 "단순 조회 Controller에서 `@Transactional(readOnly = true)`는 허용 가능하다"고 양보했다. 이 양보를 나중에 부분 철회했다.
+V3의 지적을 Claude에게 보여주고 재평가를 요청했다. 기본 입장(V2)을 유지하면서도 "단순 조회 Controller에서 `@Transactional(readOnly = true)`는 허용 가능하다"고 양보했다. 이 양보는 나중에(V6에서) 철회했다.
 
 ### V5: Gemini — "Controller TX는 위험하다"
 
@@ -564,6 +564,8 @@ public class Voucher {
     @Column(name = "vou_valid_until")
     private LocalDateTime validUntil;
 
+    // ... (saleChannel, issuedAt 등 일부 필드 생략)
+
     // === Status ===
     @Column(name = "vou_state", nullable = false)
     private Integer state;
@@ -635,6 +637,6 @@ AI(Claude, Gemini) 간의 아키텍처 논쟁이 의외로 유용했다. 혼자 
 >
 > 2. **규칙은 단순해야 지켜진다.** "Controller에서 `@Transactional`은 readOnly이고, 단순 조회이고, Service를 거치지 않는 경우에만 허용"이라는 규칙은 너무 복잡하다. "Controller에서 `@Transactional` 금지"가 지켜지는 규칙이다.
 >
-> 3. **문서화된 결정은 자산이다.** V2부터 V6까지의 논쟁 기록이 남아있기 때문에, 나중에 같은 질문이 나왔을 때 처음부터 고민하지 않아도 된다. "왜 Facade를 domain에 안 넣었지?"라는 질문에 V3 논쟁 기록을 보여주면 된다.
+> 3. **문서화된 결정은 자산이다.** V2부터 V6까지의 논쟁 기록이 남아있기 때문에, 나중에 같은 질문이 나왔을 때 처음부터 고민하지 않아도 된다. "왜 Facade에 `@Transactional`을 안 붙였지?"라는 질문에 V3 논쟁 기록을 보여주면 된다.
 
 아키텍처는 정답이 없다. 하지만 정답이 없다고 아무렇게나 해도 된다는 뜻은 아니다. 제약 조건 안에서 일관된 결정을 내리고, 그 결정의 이유를 기록하는 것. 그게 1인 개발에서 아키텍처가 하는 일이다.

@@ -164,7 +164,7 @@ Admin과 Service가 함께 쓰는, 여러 DomainService를 조합하는 유스�
 | 모델/엔티티 | 115개 (테이블 1:1) | 44개 (Aggregate 기반) |
 | 서비스 계층 | 없음 | DomainService 40개 + Facade 14개 |
 | 비즈니스 로직 위치 | 컨트롤러 | 엔티티 + DomainService |
-| 상태 관리 | 매직넘버 (`1`, `2`) | Enum (`VoucherState.ISSUED`) |
+| 상태 관리 | 매직넘버 (`1`, `2`) | DB에는 Integer로 두고 코드에서는 Enum으로 해석 (`VoucherState.ISSUED`) |
 | 검증 | 문자열 규칙 | 타입 시스템 + 도메인 메서드 |
 | 데이터 접근 | `$this->db->where()->get()` | JPA Repository + QueryDSL |
 | 변경 감사 | 수동 히스토리 테이블 | Hibernate Envers `@Audited` |

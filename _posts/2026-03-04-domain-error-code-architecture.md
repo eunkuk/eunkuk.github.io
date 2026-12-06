@@ -78,6 +78,7 @@ public enum DomainErrorCode {
     // ── Post ──
     NOT_FOUND_POST("게시글을 찾을 수 없습니다."),
     POST_ALREADY_DELETED("이미 삭제된 게시글입니다.");
+    // ... (일부만 발췌 — PASSWORD_ENCODER_REQUIRED 등 나머지 상수는 생략)
 
     private final String message;
 }

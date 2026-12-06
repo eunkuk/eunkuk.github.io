@@ -1,12 +1,12 @@
 ---
-title: "6모듈 멀티모듈에서 인프라를 다시 세우다 — 마이그레이션 회고 (4) 인증, 보안, 인프라"
+title: "인프라를 다시 세우다 — 마이그레이션 회고 (4) 인증, 보안, 인프라"
 date: 2026-02-21 22:00:00 +0900
 categories: [Migration]
-tags: [spring-boot, jwt, security, fcm, caffeine, bucket4j, undertow, infrastructure, retrospective, series]
-description: "PHP 세션 기반 인증에서 JWT 3종 토큰으로, 중복된 알림 로직에서 추상화된 알림 체계로, 수동 히스토리에서 Hibernate Envers로. 마이그레이션에서 보이지 않는 인프라 비용을 기록한다."
+tags: [spring-boot, jwt, security, fcm, caffeine, bucket4j, infrastructure, retrospective, series]
+description: "PHP 세션 기반 인증에서 JWT 3종 토큰으로, 중복된 알림 로직에서 서비스 계층으로, 수동 히스토리에서 Hibernate Envers로. 마이그레이션에서 보이지 않는 인프라 비용을 기록한다."
 ---
 
-> PHP 세션 기반 인증에서 JWT 3종 토큰으로, 중복된 알림 로직에서 추상화된 알림 체계로, 수동 히스토리에서 Hibernate Envers로. 마이그레이션에서 보이지 않는 인프라 비용을 기록한다.
+> PHP 세션 기반 인증에서 JWT 3종 토큰으로, 중복된 알림 로직에서 서비스 계층으로, 수동 히스토리에서 Hibernate Envers로. 마이그레이션에서 보이지 않는 인프라 비용을 기록한다.
 
 ---
 
@@ -32,7 +32,7 @@ class CB_Admin_Controller extends CB_Controller
 }
 ```
 
-세션 만료 시간이 고정이고, 갱신 메커니즘이 없다. 관리자가 긴 작업을 하다가 세션이 만료되면 입력하던 데이터를 잃는다.
+당시 설정에서는 세션 만료 시간이 고정이고, 갱신 메커니즘이 없었다. 관리자가 긴 작업을 하다가 세션이 만료되면 입력하던 데이터를 잃는다.
 
 ### API: DB 토큰 + exit 패턴
 
@@ -63,7 +63,7 @@ class Api_voucher extends CB_Controller
 | 토큰 갱신 없음 | 만료되면 재로그인 필요 |
 | 매 요청 DB 조회 | `get_by_token()` → 매 API 호출마다 SELECT |
 | exit 패턴 | 미들웨어 없이 각 컨트롤러에서 처리 |
-| 토큰 무효화 불가 | 로그아웃해도 토큰이 유효 |
+| 토큰 무효화 안 됨 | 로그아웃해도 토큰이 유효 (PHP 구현이 로그아웃 시 토큰을 지우지 않았다) |
 | 12개 컨트롤러에 중복 | 인증 로직 수정 시 12곳 변경 |
 
 ---

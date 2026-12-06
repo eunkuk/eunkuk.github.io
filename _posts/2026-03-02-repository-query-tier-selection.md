@@ -18,7 +18,7 @@ description: "Repository 쿼리를 어떤 방식으로 구현할 것인가. Meth
 
 문제는 쿼리가 복잡해지면서 생겼다. 조건이 3~4개 붙으면 메서드명이 `findByCategoryIdAndIsActiveOrderBySortOrderAscItemIdAsc` 수준으로 길어졌다. 읽기 어렵고, 오타가 나기 쉬웠다.
 
-그래서 @Query로 옮기기 시작했고, 검색 화면처럼 조건이 동적으로 바뀌는 쿼리가 생기면서 QueryDSL을 도입했다. 그런데 이번에는 반대 문제가 생겼다. `findByEmail()` 같은 단순한 쿼리까지 QueryDSL로 작성하고 있었다. `queryFactory.selectFrom(member).where(member.email.eq(email)).fetchFirst()` — 한 줄이면 될 것을 5줄로 쓰고 있었다.
+그래서 @Query로 옮기기 시작했고, 검색 화면처럼 조건이 동적으로 바뀌는 쿼리가 생기면서 QueryDSL을 도입했다. 그런데 이번에는 반대 문제가 생겼다. `findByEmail()` 같은 단순한 쿼리까지 QueryDSL로 작성하고 있었다. `queryFactory.selectFrom(member).where(member.email.eq(email)).fetchFirst()` — 메서드 선언 한 줄이면 될 것에 별도 클래스와 주입까지 필요해진다.
 
 기준이 필요했다.
 
@@ -42,6 +42,8 @@ description: "Repository 쿼리를 어떤 방식으로 구현할 것인가. Meth
 | Method Naming Only | 34 | 59% |
 | @Query 포함 | 7 (11 메서드) | 12% |
 | QueryDSL | 17 | 29% |
+
+(QueryDSL 클래스도 Repository 1개로 셌다.)
 
 절반 이상이 Method Naming만으로 충분하다. 대부분의 쿼리는 단순하다.
 
@@ -337,7 +339,7 @@ public Page<ArticleSummary> searchArticles(String keyword, String tag, Pageable 
 }
 ```
 
-keyword가 없으면 제목 조건이 빠지고, tag가 없으면 태그 조건이 빠진다. Method Naming이나 @Query로는 이런 동적 조합이 불가능하다.
+keyword가 없으면 제목 조건이 빠지고, tag가 없으면 태그 조건이 빠진다. Method Naming이나 @Query로는 이런 동적 조합이 번거롭다. (Specification이나 Query by Example로도 가능하지만, 여기서는 QueryDSL로 풀었다.)
 
 ### CaseBuilder — 조건부 값 변환
 
@@ -355,7 +357,7 @@ NULL 비교 이슈를 방지하면서 Boolean을 Integer로 변환한다. DB마�
 ### 집계와 그룹핑
 
 ```java
-// 월별 주문 통계
+// 월별 주문 통계 (기간 조건이 동적으로 붙는 경우 — 조건 부분은 생략)
 var yearExpr = Expressions.numberTemplate(Integer.class, "YEAR({0})", order.orderedAt);
 var monthExpr = Expressions.numberTemplate(Integer.class, "MONTH({0})", order.orderedAt);
 
@@ -366,7 +368,7 @@ List<Tuple> rows = queryFactory
     .fetch();
 ```
 
-DB 함수(YEAR, MONTH)를 QueryDSL에서 사용한다. 통계 쿼리는 @Query JPQL로도 가능하지만, 동적 기간 필터링이 추가되면 QueryDSL이 더 유연하다.
+DB 함수(YEAR, MONTH)를 QueryDSL에서 사용한다. 조건이 고정된 기본 집계라면 플로차트대로 @Query JPQL이면 된다. 동적 기간 필터링이 붙을 때 QueryDSL이 더 유연하다.
 
 ---
 

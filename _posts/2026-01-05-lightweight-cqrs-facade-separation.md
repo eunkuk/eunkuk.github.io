@@ -34,7 +34,7 @@ public class MemberFacade {
 `updatePassword()`와 `searchMembers()`가 같은 클래스에 있다. 읽기와 쓰기의 트랜잭션 특성이 다른데 한 곳에 공존하면 문제가 생긴다.
 
 - `updatePassword()`는 Application Service가 연 쓰기 트랜잭션 안에서 돌아야 한다 — dirty checking, 커밋, 롤백.
-- `searchMembers()`에는 `@Transactional(readOnly = true)`가 적합하다 — 스냅샷 비교 생략, read replica 라우팅.
+- `searchMembers()`에는 `@Transactional(readOnly = true)`가 적합하다 — 스냅샷 비교 생략, (레플리케이션을 도입할 경우) read replica 라우팅.
 
 한 클래스에 섞여 있으면 이 트랜잭션 특성을 클래스 단위로 드러낼 수 없다. `readOnly = true`를 클래스 레벨에 선언하면 변경 메서드에서 일일이 오버라이드해야 하고, 선언하지 않으면 조회 메서드마다 따로 붙여야 한다. 어느 쪽이든 실수 여지가 생긴다.
 
@@ -48,14 +48,14 @@ CQS는 메서드 레벨의 원칙이다. "하나의 메서드는 상태를 변�
 
 ### 풀 CQRS
 
-풀 CQRS는 Write Model과 Read Model을 완전히 분리한다.
+여기서 풀 CQRS는 Write Model과 Read Model을 완전히 분리한 형태를 가리킨다. 흔히 이벤트 소싱과 함께 쓰이지만, 이벤트 소싱이 CQRS의 필수 요소는 아니다(7장).
 
 ```
 [Command] → Write Model → Event Store → Event Bus → Projection → Read Model → [Query]
 ```
 
 - 별도의 Write Model과 Read Model
-- 이벤트 소싱 — 상태 변경을 이벤트로 저장
+- (흔히 함께 쓰는) 이벤트 소싱 — 상태 변경을 이벤트로 저장
 - Eventual Consistency — Write와 Read 사이의 동기화 지연 허용
 - 별도의 Read DB (Elasticsearch, Redis, 별도 RDBMS 등)
 
@@ -181,7 +181,7 @@ public class MemberQueryFacade {
 | Command와 Query의 의존성이 다르다 | 분리 |
 | 조회 메서드가 1개이고 Command와 의존성이 동일하다 | 유지 |
 
-`PostFacade`에 `createPostMultipart()`와 `getPost()`가 함께 있다면, `getPost()`가 단순 조회이고 `PostQueryFacade`로 분리하는 것이 자연스러운 경우가 분리 대상이다.
+예를 들어 `PostFileFacade`에는 `createPostMultipart()`와 `getPostDetail()`이 함께 있다. 조회 메서드가 `getPostDetail()` 하나뿐인 동안은 그대로 둔다. 조회 메서드가 늘어나 독립된 조회 패턴이 생기면 그때 `PostQueryFacade`로 분리하는 대상이 된다.
 
 ---
 

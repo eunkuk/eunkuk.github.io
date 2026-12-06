@@ -134,7 +134,7 @@ if (issuedAt != null && member.getLastLogoutDatetime() != null) {
 }
 ```
 
-refresh token의 `iat`가 `lastLogoutDatetime` 이전이면 거부한다. 로그아웃 후 탈취된 refresh token으로 재발급하려는 시도를 막는다.
+refresh token의 `iat`가 `lastLogoutDatetime` 이전이면 거부한다. 로그아웃 후 탈취된 refresh token으로 재발급하려는 시도를 막는다. 단, `getClaimsEvenIfExpired`는 만료된 토큰에서도 클레임을 꺼내므로, 만료된 refresh token은 이 검증과 별도로 거부해야 한다.
 
 ### JwtAuthenticationFilter에서 매 요청 검증
 
@@ -267,6 +267,8 @@ if (!"access".equals(tokenType)) {
 
 refresh token이 헤더에 들어오면 DB/캐시 조회 없이 바로 거부된다.
 
+주의할 점이 두 가지 있다. 이 클레임을 넣기 전에 발급된 토큰에는 `tokenType`이 없어서, 배포 직후에는 기존 토큰이 전부 거부되고 재로그인이 필요하다. 그리고 반대 방향도 막아야 한다. refresh 엔드포인트에서도 `tokenType`이 `"refresh"`인지 확인해야 access token으로 재발급을 받는 일이 없다.
+
 ---
 
 ## 6. 돌아보며
@@ -274,5 +276,5 @@ refresh token이 헤더에 들어오면 DB/캐시 조회 없이 바로 거부된
 1. **JWT 무효화에 Redis가 필수는 아니다.** `lastLogoutDatetime` 컬럼 하나로 "로그아웃 이후 발급된 토큰만 허용"이라는 규칙을 구현할 수 있다.
 2. **대신 per-user 무효화다.** 특정 토큰 하나만 골라서 무효화할 수는 없다. 로그아웃하면 해당 사용자의 모든 토큰이 무효가 된다. 여러 기기에서 동시에 로그인할 수는 있지만 로그아웃은 한꺼번에 된다. 기기별 로그아웃이 필요 없는 서비스라면 충분하다.
 3. **매 요청 DB 조회는 반드시 캐싱하자.** 인증 필터는 모든 요청에서 실행된다. Caffeine 같은 로컬 캐시로 DB 부하를 줄일 수 있다.
-4. **Caffeine은 단일 인스턴스 한정이다.** 서버가 여러 대면 캐시 eviction이 전파되지 않는다. 다중 인스턴스가 필요해지면 그때 Redis를 붙이면 된다. 지금 필요 없는 인프라를 미리 올릴 이유는 없다.
+4. **Caffeine은 단일 인스턴스 한정이다.** 서버가 여러 대면 캐시 eviction이 전파되지 않아, 다른 서버에서는 최대 5분(TTL) 동안 반영이 늦어진다. 다중 인스턴스가 필요해지면 그때 Redis를 붙이면 된다. 지금 필요 없는 인프라를 미리 올릴 이유는 없다.
 5. **tokenType 클레임은 생각보다 중요하다.** access와 refresh를 같은 키로 서명하면 필터가 구분하지 못한다. 클레임 하나 추가하는 것만으로 불필요한 처리를 막을 수 있다.

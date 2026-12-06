@@ -33,6 +33,8 @@ Claude Code에 Figma MCP를 연결하면 디자인 파일에서 레이아웃 정
 
 Claude Code에서 Figma MCP를 처음 연결하려니 `No MCP servers configured` 에러가 떴다. 토큰 인증, MCP 서버 설정, 권한 허용까지 — 설정 파일을 만지작거리며 시간을 썼다.
 
+돌아보면 서버 등록(`claude mcp add` 또는 `.mcp.json`)과 도구 허용 설정은 별개다. `No MCP servers configured`는 서버가 등록되지 않았다는 뜻이라 등록으로 풀리는 문제이고, 아래 허용 목록은 등록된 서버의 도구를 매번 확인 없이 쓰게 해주는 설정이다. 토큰도 로컬에서 도는 figma-desktop 서버에는 필요 없었을 수 있다.
+
 ```json
 // .claude/settings.local.json에 허용 목록 추가
 {
